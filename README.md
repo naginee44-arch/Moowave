@@ -30,8 +30,8 @@
 ต้องมี **Windows 10/11** และ **Python 3.10+**
 
 ```powershell
-git clone https://github.com/<your-username>/<your-repo>.git
-cd <your-repo>
+git clone https://github.com/naginee44-arch/Moowave.git
+cd Moowave
 python farm_bot.py
 ```
 
