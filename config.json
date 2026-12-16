@@ -1,0 +1,45 @@
+{
+  "hud_x": -857,
+  "hud_y": 327,
+  "ov_x": -1403,
+  "ov_y": 855,
+  "ov_w": 880,
+  "ov_h": 68,
+  "num_slots": 5,
+  "sensitivity": 55,
+  "cooldown": 3.0,
+  "pause_unfocused": false,
+  "color_mode": true,
+  "auto_ocr": true,
+  "auto_open_h": true,
+  "timer_mode": false,
+  "timer_min": 7,
+  "timer_sec": 20,
+  "base_colors": [
+    [
+      55,
+      62,
+      79
+    ],
+    [
+      66,
+      72,
+      88
+    ],
+    [
+      26,
+      34,
+      53
+    ],
+    [
+      55,
+      62,
+      79
+    ],
+    [
+      55,
+      62,
+      79
+    ]
+  ]
+}

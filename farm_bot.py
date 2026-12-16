@@ -1,0 +1,1453 @@
+import ctypes
+from ctypes import wintypes
+import json
+import os
+import re
+import statistics
+import subprocess
+import sys
+import threading
+import time
+import tkinter as tk
+
+# ---------------------------------------------------------------------------
+# DPI Awareness (must be set before creating Tk or querying screen coords)
+# ---------------------------------------------------------------------------
+try:
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)  # Per-Monitor DPI Aware
+except Exception:
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+user32 = ctypes.windll.user32
+gdi32 = ctypes.windll.gdi32
+shell32 = ctypes.windll.shell32
+
+# Win32 Constants
+VK_END = 0x23
+GWL_EXSTYLE = -20
+WS_EX_LAYERED = 0x00080000
+WS_EX_TRANSPARENT = 0x00000020
+WS_EX_NOACTIVATE = 0x08000000
+GA_ROOT = 2
+
+INPUT_MOUSE = 0
+INPUT_KEYBOARD = 1
+MOUSEEVENTF_LEFTDOWN = 0x0002
+MOUSEEVENTF_LEFTUP = 0x0004
+KEYEVENTF_SCANCODE = 0x0008
+KEYEVENTF_KEYUP = 0x0002
+SCAN_H = 0x23  # Hardware scan code for 'H' key (works in FiveM / DirectInput)
+
+TRANSPARENT_KEY = "#010101"
+APP_NAME = "MooWave"
+APP_VERSION = "1.0.0"
+
+if getattr(sys, "frozen", False):
+    RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
+    EXE_DIR = os.path.dirname(sys.executable)
+else:
+    RESOURCE_DIR = os.path.dirname(os.path.abspath(__file__))
+    EXE_DIR = RESOURCE_DIR
+
+APPDATA_DIR = os.path.join(os.environ.get("APPDATA", EXE_DIR), APP_NAME)
+try:
+    os.makedirs(APPDATA_DIR, exist_ok=True)
+    CONFIG_PATH = os.path.join(APPDATA_DIR, "config.json")
+except Exception:
+    CONFIG_PATH = os.path.join(EXE_DIR, "config.json")
+LEGACY_CONFIG_PATH = os.path.join(EXE_DIR, "config.json")
+
+OCR_SCRIPT_PATH = os.path.join(RESOURCE_DIR, "ocr_timer.ps1")
+ICON_ICO_PATH = os.path.join(RESOURCE_DIR, "assets", "moowave.ico")
+ICON_PNG_22_PATH = os.path.join(RESOURCE_DIR, "assets", "moowave_22.png")
+CREATE_NO_WINDOW = 0x08000000
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", wintypes.LONG),
+        ("dy", wintypes.LONG),
+        ("mouseData", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+    ]
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wintypes.WORD),
+        ("wScan", wintypes.WORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+    ]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT)]
+
+
+class INPUT(ctypes.Structure):
+    _anonymous_ = ("_union",)
+    _fields_ = [("type", wintypes.DWORD), ("_union", _INPUT_UNION)]
+
+
+def is_admin() -> bool:
+    try:
+        return bool(shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def get_cursor_pos() -> tuple[int, int]:
+    pt = wintypes.POINT()
+    user32.GetCursorPos(ctypes.byref(pt))
+    return pt.x, pt.y
+
+
+def get_window_title(hwnd) -> str:
+    if not hwnd:
+        return ""
+    length = user32.GetWindowTextLengthW(hwnd)
+    if length <= 0:
+        return ""
+    buf = ctypes.create_unicode_buffer(length + 1)
+    user32.GetWindowTextW(hwnd, buf, length + 1)
+    return buf.value
+
+
+def get_foreground_window_title() -> str:
+    return get_window_title(user32.GetForegroundWindow())
+
+
+def get_root_window_at(x: int, y: int):
+    """Return top-level HWND visible at screen point (x, y)."""
+    pt = wintypes.POINT(int(x), int(y))
+    hwnd = user32.WindowFromPoint(pt)
+    if not hwnd:
+        return 0
+    root = user32.GetAncestor(hwnd, GA_ROOT)
+    return root or hwnd
+
+
+def focus_window(hwnd):
+    """Bring hwnd to foreground reliably using AttachThreadInput."""
+    if not hwnd:
+        return
+    try:
+        fg = user32.GetForegroundWindow()
+        if fg == hwnd:
+            return
+        cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+        fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+        tgt_tid = user32.GetWindowThreadProcessId(hwnd, None)
+        if fg_tid and fg_tid != cur_tid:
+            user32.AttachThreadInput(cur_tid, fg_tid, True)
+        if tgt_tid and tgt_tid != cur_tid:
+            user32.AttachThreadInput(cur_tid, tgt_tid, True)
+        user32.SetForegroundWindow(hwnd)
+        if fg_tid and fg_tid != cur_tid:
+            user32.AttachThreadInput(cur_tid, fg_tid, False)
+        if tgt_tid and tgt_tid != cur_tid:
+            user32.AttachThreadInput(cur_tid, tgt_tid, False)
+    except Exception:
+        pass
+
+
+def set_click_through(window: tk.Toplevel, enabled: bool):
+    """Toggle WS_EX_TRANSPARENT so clicks pass straight through to FiveM."""
+    try:
+        window.update_idletasks()
+        hwnd = user32.GetParent(window.winfo_id()) or window.winfo_id()
+        ex_style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        if enabled:
+            ex_style |= WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE
+        else:
+            ex_style = (ex_style | WS_EX_LAYERED) & ~WS_EX_TRANSPARENT & ~WS_EX_NOACTIVATE
+        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style)
+    except Exception:
+        pass
+
+
+def sample_button_color(x: int, y: int) -> tuple[int, int, int]:
+    """
+    Sample 7 pixels around (x, y) and take median per channel.
+    Ignores white button text and reads the real button background color.
+    """
+    offsets = [
+        (-22, 0),
+        (-11, 0),
+        (0, -5),
+        (0, 0),
+        (0, 5),
+        (11, 0),
+        (22, 0),
+    ]
+    hdc = user32.GetDC(0)
+    rs, gs, bs = [], [], []
+    try:
+        for dx, dy in offsets:
+            color_ref = gdi32.GetPixel(hdc, int(x + dx), int(y + dy))
+            if color_ref == -1 or color_ref == 0xFFFFFFFF:
+                continue
+            rs.append(color_ref & 0xFF)
+            gs.append((color_ref >> 8) & 0xFF)
+            bs.append((color_ref >> 16) & 0xFF)
+    finally:
+        user32.ReleaseDC(0, hdc)
+
+    if not rs:
+        return (0, 0, 0)
+    return (
+        int(statistics.median(rs)),
+        int(statistics.median(gs)),
+        int(statistics.median(bs)),
+    )
+
+
+def click_at(x: int, y: int, rest_pos: tuple[int, int] | None = None):
+    """Move cursor to (x, y), send left click via SendInput, then park cursor."""
+    user32.SetCursorPos(int(x), int(y))
+    time.sleep(0.04)
+
+    extra = ctypes.c_ulong(0)
+    down = INPUT(
+        type=INPUT_MOUSE,
+        mi=MOUSEINPUT(0, 0, 0, MOUSEEVENTF_LEFTDOWN, 0, ctypes.pointer(extra)),
+    )
+    up = INPUT(
+        type=INPUT_MOUSE,
+        mi=MOUSEINPUT(0, 0, 0, MOUSEEVENTF_LEFTUP, 0, ctypes.pointer(extra)),
+    )
+
+    user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(INPUT))
+    time.sleep(0.05)
+    user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
+    time.sleep(0.04)
+
+    if rest_pos is not None:
+        user32.SetCursorPos(int(rest_pos[0]), int(rest_pos[1]))
+
+
+def click_and_restore(
+    x: int,
+    y: int,
+    rest_pos: tuple[int, int] | None = None,
+    target_hwnd=0,
+):
+    """
+    Click (x, y). If user is currently working in another window/monitor,
+    briefly focus FiveM, click, then restore user's cursor and active window.
+    """
+    prev_hwnd = user32.GetForegroundWindow()
+    prev_pos = get_cursor_pos()
+    prev_title = get_window_title(prev_hwnd).lower()
+    was_in_fivem = "fivem" in prev_title
+
+    if not was_in_fivem and target_hwnd:
+        focus_window(target_hwnd)
+        time.sleep(0.06)
+
+    click_at(x, y, rest_pos=rest_pos if was_in_fivem else None)
+
+    if not was_in_fivem:
+        time.sleep(0.04)
+        user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+        if prev_hwnd:
+            focus_window(prev_hwnd)
+
+
+def click_all_and_restore(
+    points: list[tuple[int, int]],
+    rest_pos: tuple[int, int] | None = None,
+    target_hwnd=0,
+    click_delay: float = 0.35,
+):
+    """
+    Click a list of points (right-to-left so disappearing/shifting cards are never skipped)
+    in one single brief visit to FiveM, then restore the user's cursor and active window.
+    """
+    if not points:
+        return
+    prev_hwnd = user32.GetForegroundWindow()
+    prev_pos = get_cursor_pos()
+    prev_title = get_window_title(prev_hwnd).lower()
+    was_in_fivem = "fivem" in prev_title
+
+    if not was_in_fivem and target_hwnd:
+        focus_window(target_hwnd)
+        time.sleep(0.08)
+        # Wake up FiveM NUI focus on a harmless spot above the buttons so the
+        # very first real button click is never swallowed as a focus-only click!
+        wake_x, wake_y = rest_pos if rest_pos else (points[0][0], points[0][1] - 90)
+        click_at(wake_x, wake_y, rest_pos=None)
+        time.sleep(0.15)
+
+    # Reverse order (right-to-left: #5 -> #4 -> #3 -> #2 -> #1) so when a harvested
+    # animal disappears and remaining cards shift left, none of them get skipped!
+    ordered = list(reversed(points))
+    for idx, (x, y) in enumerate(ordered):
+        click_at(x, y, rest_pos=rest_pos if (was_in_fivem and idx == len(ordered) - 1) else None)
+        if idx < len(ordered) - 1:
+            time.sleep(click_delay)
+
+    if not was_in_fivem:
+        time.sleep(0.06)
+        user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+        if prev_hwnd:
+            focus_window(prev_hwnd)
+
+
+def press_h_and_restore(target_hwnd=0):
+    """
+    Send hardware scan code 'H' to FiveM to open the Farm UI.
+    If user is on another monitor/app, briefly focus FiveM, press H, then restore.
+    """
+    prev_hwnd = user32.GetForegroundWindow()
+    prev_pos = get_cursor_pos()
+    prev_title = get_window_title(prev_hwnd).lower()
+    was_in_fivem = "fivem" in prev_title
+
+    if not was_in_fivem and target_hwnd:
+        focus_window(target_hwnd)
+        time.sleep(0.08)
+
+    extra = ctypes.c_ulong(0)
+    down = INPUT(
+        type=INPUT_KEYBOARD,
+        ki=KEYBDINPUT(0, SCAN_H, KEYEVENTF_SCANCODE, 0, ctypes.pointer(extra)),
+    )
+    up = INPUT(
+        type=INPUT_KEYBOARD,
+        ki=KEYBDINPUT(0, SCAN_H, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP, 0, ctypes.pointer(extra)),
+    )
+    user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(INPUT))
+    time.sleep(0.07)
+    user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
+    time.sleep(0.08)
+
+    if not was_in_fivem:
+        user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+        if prev_hwnd:
+            focus_window(prev_hwnd)
+
+
+def is_farm_menu_closed(
+    centers: list[tuple[int, int]],
+    samples: list[tuple[int, int, int]],
+    box_h: int,
+) -> bool:
+    """
+    Detect whether the dark Wavevy Farm panel is closed (e.g. showing snowy ground).
+    Checks both the slot samples and the dark footer bar just below the buttons.
+    """
+    if not samples:
+        return False
+
+    # 1) Most button slots look like bright neutral snow/ground
+    bright_neutral = sum(
+        1
+        for (r, g, b) in samples
+        if ((r + g + b) / 3.0) > 110 and (max(r, g, b) - min(r, g, b)) < 35
+    )
+    if len(samples) >= 3 and bright_neutral >= len(samples) - 1:
+        return True
+
+    # 2) Check the dark panel footer bar right below the button row (~box_h*0.75 below center)
+    # When the Farm menu is open, this bar is always very dark navy (brightness < 45).
+    below_y_offset = int(box_h * 0.75) + 4
+    not_dark_footer = 0
+    for cx, cy in centers:
+        r, g, b = sample_button_color(cx, cy + below_y_offset)
+        if ((r + g + b) / 3.0) > 55:
+            not_dark_footer += 1
+    if len(centers) >= 3 and not_dark_footer >= len(centers) - 1:
+        return True
+
+    return False
+
+
+def classify_button(
+    cur: tuple[int, int, int],
+    base: tuple[int, int, int],
+    sensitivity: int,
+) -> tuple[str, bool, str]:
+    """
+    Returns (label, should_click, border_hex_color).
+    """
+    r, g, b = cur
+    br, bg, bb = base
+
+    diff = abs(r - br) + abs(g - bg) + abs(b - bb)
+    brightness = (r + g + b) / 3.0
+    saturation = max(r, g, b) - min(r, g, b)
+
+    # 1) Green harvest button (100%)
+    if g >= r + 25 and g >= b + 20 and g >= 80:
+        return ("เก็บเกี่ยว", True, "#22c55e")
+
+    # 2) Active colored/bright button (e.g. ให้อาหาร)
+    # Ignore dark muted gray-navy variations of 'กำลังโต' (low saturation & dark)
+    if diff >= sensitivity and (saturation >= 42 or brightness >= 115):
+        return ("ให้อาหาร", True, "#f59e0b")
+
+    return ("กำลังโต", False, "#475569")
+
+
+def read_timers_from_screen(x: int, y: int, w: int, h: int) -> list[int]:
+    """
+    Capture the timer strip above the 5 buttons using Windows built-in OCR
+    and return a list of detected countdowns in seconds (from 'M:SS' text).
+    """
+    if not os.path.exists(OCR_SCRIPT_PATH):
+        return []
+    try:
+        proc = subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                OCR_SCRIPT_PATH,
+                "-X",
+                str(int(x)),
+                "-Y",
+                str(int(y)),
+                "-W",
+                str(int(w)),
+                "-H",
+                str(int(h)),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        out = proc.stdout or ""
+        timers = []
+        for m_str, s_str in re.findall(r"(\d{1,2})\s*:\s*(\d{2})", out):
+            m, s = int(m_str), int(s_str)
+            if 0 <= m <= 59 and 0 <= s <= 59:
+                total = m * 60 + s
+                if 1 <= total <= 3600:
+                    timers.append(total)
+        return timers
+    except Exception:
+        return []
+
+
+def smart_baseline(samples: list[tuple[int, int, int]]) -> list[tuple[int, int, int]]:
+    """
+    Use sampled dark button colors as baseline. If any slot is already bright/green
+    when calibrated, replace it with the median of the dark slots (or default navy).
+    """
+    dark = [
+        c
+        for c in samples
+        if ((c[0] + c[1] + c[2]) / 3.0) < 95 and (max(c) - min(c)) < 45
+    ]
+    if dark:
+        fallback = (
+            int(statistics.median(c[0] for c in dark)),
+            int(statistics.median(c[1] for c in dark)),
+            int(statistics.median(c[2] for c in dark)),
+        )
+    else:
+        fallback = (28, 35, 48)
+
+    result = []
+    for c in samples:
+        if ((c[0] + c[1] + c[2]) / 3.0) < 95 and (max(c) - min(c)) < 45:
+            result.append(c)
+        else:
+            result.append(fallback)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Transparent Overlay Strip (แปะตรงปุ่มทั้ง 5 ช่อง)
+# ---------------------------------------------------------------------------
+class TargetOverlay:
+    HEADER_H = 26
+
+    def __init__(self, master: tk.Tk, on_geometry_changed):
+        self.master = master
+        self.on_geometry_changed = on_geometry_changed
+
+        self.win = tk.Toplevel(master)
+        self.win.overrideredirect(True)
+        self.win.attributes("-topmost", True)
+        self.win.configure(bg=TRANSPARENT_KEY)
+        self.win.wm_attributes("-transparentcolor", TRANSPARENT_KEY)
+
+        self.x = 460
+        self.y = 740
+        self.w = 880
+        self.h = 68  # HEADER_H + button box height
+        self.num_slots = 5
+        self.gap_px = 14
+        self.locked = False
+
+        # Per-slot visual status: (label, color)
+        self.slot_visuals: list[tuple[str, str]] = [("กำลังโต", "#38bdf8")] * 6
+
+        # Drag / resize state
+        self._drag_mode: str | None = None
+        self._drag_start_x = 0
+        self._drag_start_y = 0
+        self._orig_geom = (self.x, self.y, self.w, self.h)
+
+        self.canvas = tk.Canvas(
+            self.win,
+            bg=TRANSPARENT_KEY,
+            highlightthickness=0,
+            bd=0,
+        )
+        self.canvas.pack(fill="both", expand=True)
+
+        self.canvas.bind("<ButtonPress-1>", self._on_press)
+        self.canvas.bind("<B1-Motion>", self._on_drag)
+        self.canvas.bind("<ButtonRelease-1>", self._on_release)
+
+        self._apply_geometry()
+        self.redraw()
+
+    def _apply_geometry(self):
+        self.win.geometry(f"{int(self.w)}x{int(self.h)}+{int(self.x)}+{int(self.y)}")
+
+    def set_geometry(self, x: int, y: int, w: int, h: int):
+        self.x = int(x)
+        self.y = int(y)
+        self.w = max(180, int(w))
+        self.h = max(self.HEADER_H + 26, int(h))
+        self._apply_geometry()
+        self.redraw()
+
+    def set_num_slots(self, n: int):
+        self.num_slots = max(1, min(6, int(n)))
+        self.redraw()
+
+    def set_locked(self, locked: bool):
+        self.locked = locked
+        self.redraw()
+        set_click_through(self.win, locked)
+
+    def set_slot_visual(self, idx: int, label: str, color: str):
+        if 0 <= idx < len(self.slot_visuals):
+            if self.slot_visuals[idx] != (label, color):
+                self.slot_visuals[idx] = (label, color)
+                self.redraw()
+
+    def get_slot_rects(self) -> list[tuple[int, int, int, int]]:
+        """Local canvas rects (x1, y1, x2, y2) for each slot box."""
+        n = self.num_slots
+        pad_x = 4
+        gap = self.gap_px if n > 1 else 0
+        total_w = max(40, self.w - pad_x * 2 - gap * (n - 1))
+        box_w = total_w / n
+        y1 = self.HEADER_H + 2
+        y2 = self.h - 3
+        rects = []
+        for i in range(n):
+            bx1 = int(round(pad_x + i * (box_w + gap)))
+            bx2 = int(round(bx1 + box_w))
+            rects.append((bx1, y1, bx2, y2))
+        return rects
+
+    def get_timer_scan_rect(self) -> tuple[int, int, int, int]:
+        """Screen rect (x, y, w, h) covering the 'หิวใน M:SS' row above the 5 buttons."""
+        btn_y = self.y + self.HEADER_H + 2
+        box_h = max(24, self.h - self.HEADER_H - 5)
+        scan_y = btn_y - int(box_h * 3.2)
+        scan_h = int(box_h * 2.6)
+        return (int(self.x), int(scan_y), int(self.w), int(scan_h))
+
+    def get_screen_centers(self) -> list[tuple[int, int]]:
+        """Absolute screen center (x, y) of each slot box."""
+        centers = []
+        for x1, y1, x2, y2 in self.get_slot_rects():
+            cx = self.x + (x1 + x2) // 2
+            cy = self.y + (y1 + y2) // 2
+            centers.append((cx, cy))
+        return centers
+
+    def redraw(self):
+        c = self.canvas
+        c.delete("all")
+
+        # Top drag header (only visible when unlocked)
+        if not self.locked:
+            c.create_rectangle(
+                2, 2, self.w - 2, self.HEADER_H - 2,
+                fill="#0f172a", outline="#38bdf8", width=1,
+            )
+            c.create_text(
+                10, self.HEADER_H // 2,
+                text="✥ ลากแถบนี้วางทับปุ่ม 'กำลังโต'  |  ลากมุมขวาล่าง ◢ เพื่อยืดให้ตรงทุกช่อง",
+                anchor="w",
+                fill="#e0f2fe",
+                font=("Segoe UI", 9, "bold"),
+            )
+
+        rects = self.get_slot_rects()
+        for i, (x1, y1, x2, y2) in enumerate(rects):
+            if self.locked:
+                label, color = self.slot_visuals[i]
+                width = 2
+            else:
+                label, color = f"ช่อง {i + 1}", "#38bdf8"
+                width = 2
+
+            # Hollow frame (center stays TRANSPARENT_KEY so game button shows cleanly!)
+            c.create_rectangle(x1, y1, x2, y2, outline=color, width=width, fill=TRANSPARENT_KEY)
+
+            # Corner accents for sleek HUD feel
+            cl = 8
+            for px, py, dx, dy in (
+                (x1, y1, cl, cl),
+                (x2, y1, -cl, cl),
+                (x1, y2, cl, -cl),
+                (x2, y2, -cl, -cl),
+            ):
+                c.create_line(px, py, px + dx, py, fill=color, width=3)
+                c.create_line(px, py, px, py + dy, fill=color, width=3)
+
+            # Small pill tag sitting on the top border (never blocks button center)
+            tag_text = f"#{i + 1} {label}" if self.locked else f"#{i + 1}"
+            tag_w = max(28, len(tag_text) * 6 + 10)
+            c.create_rectangle(x1 + 4, y1 - 9, x1 + 4 + tag_w, y1 + 5, fill="#0f172a", outline=color, width=1)
+            c.create_text(
+                x1 + 4 + tag_w // 2, y1 - 2,
+                text=tag_text,
+                fill=color,
+                font=("Segoe UI", 7, "bold"),
+            )
+
+        # Resize grip at bottom-right when unlocked
+        if not self.locked:
+            gx, gy = self.w - 3, self.h - 3
+            c.create_polygon(
+                gx, gy, gx - 16, gy, gx, gy - 16,
+                fill="#38bdf8", outline="#0f172a",
+            )
+
+    def _on_press(self, event):
+        if self.locked:
+            return
+        self._drag_start_x = event.x_root
+        self._drag_start_y = event.y_root
+        self._orig_geom = (self.x, self.y, self.w, self.h)
+
+        # Bottom-right 22x22 corner = resize; anywhere else = move
+        if event.x >= self.w - 22 and event.y >= self.h - 22:
+            self._drag_mode = "resize"
+        else:
+            self._drag_mode = "move"
+
+    def _on_drag(self, event):
+        if self.locked or not self._drag_mode:
+            return
+        dx = event.x_root - self._drag_start_x
+        dy = event.y_root - self._drag_start_y
+        ox, oy, ow, oh = self._orig_geom
+
+        if self._drag_mode == "move":
+            self.x = ox + dx
+            self.y = oy + dy
+        elif self._drag_mode == "resize":
+            self.w = max(200, ow + dx)
+            self.h = max(self.HEADER_H + 26, min(140, oh + dy))
+
+        self._apply_geometry()
+        self.redraw()
+
+    def _on_release(self, _event):
+        if self._drag_mode:
+            self._drag_mode = None
+            self.on_geometry_changed()
+
+
+# ---------------------------------------------------------------------------
+# Floating Control HUD (แถบควบคุมหลัก สวยๆ ลอยบนจอ)
+# ---------------------------------------------------------------------------
+class FarmBotHUD:
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.root.title(f"{APP_NAME} — FiveM Farm Helper")
+        self.root.overrideredirect(True)
+        self.root.attributes("-topmost", True)
+        self.root.configure(bg="#38bdf8")  # 1px glowing border
+        if os.path.exists(ICON_ICO_PATH):
+            try:
+                self.root.iconbitmap(ICON_ICO_PATH)
+            except Exception:
+                pass
+        self._logo_img = None
+        if os.path.exists(ICON_PNG_22_PATH):
+            try:
+                self._logo_img = tk.PhotoImage(file=ICON_PNG_22_PATH)
+            except Exception:
+                pass
+
+        # State
+        self.running = False
+        self.stop_event = threading.Event()
+        self.worker_thread: threading.Thread | None = None
+        self.base_colors: list[tuple[int, int, int]] = []
+        self.last_click_times: list[float] = [0.0] * 6
+        self.click_count = 0
+        self.settings_open = False
+        self._end_prev = False
+
+        # Drag state for HUD
+        self._hud_drag_x = 0
+        self._hud_drag_y = 0
+        self.hud_x = 460
+        self.hud_y = 660
+
+        # Variables
+        self.num_slots_var = tk.IntVar(value=5)
+        self.sensitivity_var = tk.IntVar(value=55)
+        self.cooldown_var = tk.DoubleVar(value=3.0)
+        self.pause_unfocused_var = tk.BooleanVar(value=False)
+        self.color_mode_var = tk.BooleanVar(value=True)
+        self.auto_ocr_var = tk.BooleanVar(value=True)
+        self.auto_open_h_var = tk.BooleanVar(value=True)
+        self.timer_mode_var = tk.BooleanVar(value=False)
+        self.timer_min_var = tk.IntVar(value=7)
+        self.timer_sec_var = tk.IntVar(value=20)
+        self.next_timer_ts = 0.0
+        self.last_ocr_attempt = 0.0
+        self.ocr_in_progress = False
+        self.last_h_press_ts = 0.0
+        self.closed_streak = 0
+
+        # Build HUD + Overlay
+        self._build_hud()
+        self.overlay = TargetOverlay(self.root, self._on_overlay_moved)
+
+        self._load_config()
+        self._position_hud()
+        self.root.after(80, self._poll_hotkey)
+
+    def _build_hud(self):
+        bg = "#0b1120"
+        panel = tk.Frame(self.root, bg=bg)
+        panel.pack(fill="both", expand=True, padx=1, pady=1)
+
+        # Top compact bar
+        bar = tk.Frame(panel, bg=bg, padx=10, pady=7)
+        bar.pack(fill="x")
+
+        # Drag grip + Logo + Title
+        if self._logo_img is not None:
+            logo_lbl = tk.Label(bar, image=self._logo_img, bg=bg, cursor="fleur")
+            logo_lbl.pack(side="left", padx=(0, 5))
+            logo_lbl.bind("<ButtonPress-1>", self._hud_press)
+            logo_lbl.bind("<B1-Motion>", self._hud_drag)
+            logo_lbl.bind("<ButtonRelease-1>", lambda _e: self._save_config())
+
+        self.dot_label = tk.Label(bar, text="●", font=("Segoe UI", 10), bg=bg, fg="#64748b", cursor="fleur")
+        self.dot_label.pack(side="left")
+
+        title = tk.Label(
+            bar,
+            text="MooWave",
+            font=("Segoe UI", 10, "bold"),
+            bg=bg,
+            fg="#38bdf8",
+            cursor="fleur",
+        )
+        title.pack(side="left", padx=(4, 10))
+
+        for w in (bar, self.dot_label, title):
+            w.bind("<ButtonPress-1>", self._hud_press)
+            w.bind("<B1-Motion>", self._hud_drag)
+            w.bind("<ButtonRelease-1>", lambda _e: self._save_config())
+
+        # Buttons
+        self.lock_btn = tk.Button(
+            bar,
+            text="🔓 จัดวางกรอบ",
+            font=("Segoe UI", 9, "bold"),
+            bg="#1e293b",
+            fg="#e2e8f0",
+            activebackground="#334155",
+            activeforeground="white",
+            relief="flat",
+            padx=9,
+            pady=3,
+            cursor="hand2",
+            command=self.toggle_lock,
+        )
+        self.lock_btn.pack(side="left", padx=(0, 6))
+
+        self.start_btn = tk.Button(
+            bar,
+            text="▶ เริ่มบอท",
+            font=("Segoe UI", 9, "bold"),
+            bg="#16a34a",
+            fg="white",
+            activebackground="#15803d",
+            activeforeground="white",
+            relief="flat",
+            padx=11,
+            pady=3,
+            cursor="hand2",
+            command=self.toggle_bot,
+        )
+        self.start_btn.pack(side="left", padx=(0, 8))
+
+        self.count_lbl = tk.Label(
+            bar,
+            text="กดแล้ว 0",
+            font=("Segoe UI", 9, "bold"),
+            bg="#1e293b",
+            fg="#38bdf8",
+            padx=8,
+            pady=3,
+        )
+        self.count_lbl.pack(side="left", padx=(0, 6))
+
+        self.timer_badge = tk.Label(
+            bar,
+            text="",
+            font=("Consolas", 9, "bold"),
+            bg="#1e293b",
+            fg="#fbbf24",
+            padx=6,
+            pady=3,
+        )
+        self.timer_badge.pack(side="left", padx=(0, 4))
+
+        self.gear_btn = tk.Button(
+            bar,
+            text="⚙",
+            font=("Segoe UI", 10),
+            bg=bg,
+            fg="#94a3b8",
+            activebackground="#1e293b",
+            activeforeground="white",
+            relief="flat",
+            padx=6,
+            pady=1,
+            cursor="hand2",
+            command=self.toggle_settings,
+        )
+        self.gear_btn.pack(side="left")
+
+        close_btn = tk.Button(
+            bar,
+            text="✕",
+            font=("Segoe UI", 9, "bold"),
+            bg=bg,
+            fg="#94a3b8",
+            activebackground="#dc2626",
+            activeforeground="white",
+            relief="flat",
+            padx=6,
+            pady=1,
+            cursor="hand2",
+            command=self._on_close,
+        )
+        close_btn.pack(side="right")
+
+        # Subtle status strip
+        self.status_lbl = tk.Label(
+            panel,
+            text="ลากกรอบสีฟ้าไปแปะทับปุ่ม 'กำลังโต' ให้ตรงทั้ง 5 ช่อง แล้วกด ▶ เริ่มบอท",
+            font=("Segoe UI", 8),
+            bg="#0f172a",
+            fg="#94a3b8",
+            anchor="w",
+            padx=10,
+            pady=4,
+        )
+        self.status_lbl.pack(fill="x")
+
+        if not is_admin():
+            tk.Label(
+                panel,
+                text="ทิป: ถ้าคลิกใน FiveM ไม่ติด ให้คลิกขวา MooWave.exe > Run as administrator",
+                font=("Segoe UI", 8),
+                bg="#451a03",
+                fg="#fde68a",
+                anchor="w",
+                padx=10,
+                pady=2,
+            ).pack(fill="x")
+
+        # Collapsible settings drawer
+        self.drawer = tk.Frame(panel, bg="#111827", padx=10, pady=8)
+
+        r1 = tk.Frame(self.drawer, bg="#111827")
+        r1.pack(fill="x", pady=(0, 6))
+
+        tk.Label(r1, text="จำนวนช่อง:", bg="#111827", fg="#e2e8f0", font=("Segoe UI", 9)).pack(side="left")
+        tk.Spinbox(
+            r1, from_=1, to=6, width=4, textvariable=self.num_slots_var, command=self._on_slots_changed
+        ).pack(side="left", padx=(4, 12))
+
+        tk.Label(r1, text="ความไวสี:", bg="#111827", fg="#e2e8f0", font=("Segoe UI", 9)).pack(side="left")
+        tk.Spinbox(r1, from_=20, to=150, increment=5, width=4, textvariable=self.sensitivity_var).pack(
+            side="left", padx=(4, 12)
+        )
+
+        tk.Label(r1, text="คูลดาวน์(วิ):", bg="#111827", fg="#e2e8f0", font=("Segoe UI", 9)).pack(side="left")
+        tk.Spinbox(r1, from_=1.0, to=15.0, increment=0.5, width=4, textvariable=self.cooldown_var).pack(
+            side="left", padx=(4, 0)
+        )
+
+        r2 = tk.Frame(self.drawer, bg="#111827")
+        r2.pack(fill="x", pady=(0, 6))
+
+        tk.Checkbutton(
+            r2,
+            text="อ่านเวลาจากจออัตโนมัติ (หิวใน)",
+            variable=self.auto_ocr_var,
+            command=self._on_auto_ocr_toggle,
+            bg="#111827",
+            fg="#38bdf8",
+            selectcolor="#0f172a",
+            activebackground="#111827",
+            activeforeground="#38bdf8",
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="left", padx=(0, 8))
+
+        tk.Checkbutton(
+            r2,
+            text="จับสีปุ่ม",
+            variable=self.color_mode_var,
+            bg="#111827",
+            fg="#e2e8f0",
+            selectcolor="#0f172a",
+            activebackground="#111827",
+            activeforeground="white",
+            font=("Segoe UI", 9),
+        ).pack(side="left", padx=(0, 6))
+
+        tk.Checkbutton(
+            r2,
+            text="กด H เปิดเมนูเอง",
+            variable=self.auto_open_h_var,
+            bg="#111827",
+            fg="#4ade80",
+            selectcolor="#0f172a",
+            activebackground="#111827",
+            activeforeground="#4ade80",
+            font=("Segoe UI", 9),
+        ).pack(side="left", padx=(0, 6))
+
+        tk.Checkbutton(
+            r2,
+            text="หยุดเมื่อใช้อีกจอ",
+            variable=self.pause_unfocused_var,
+            bg="#111827",
+            fg="#e2e8f0",
+            selectcolor="#0f172a",
+            activebackground="#111827",
+            activeforeground="white",
+            font=("Segoe UI", 9),
+        ).pack(side="left")
+
+        r3 = tk.Frame(self.drawer, bg="#111827")
+        r3.pack(fill="x", pady=(0, 6))
+
+        tk.Checkbutton(
+            r3,
+            text="ตั้งเวลาเอง:",
+            variable=self.timer_mode_var,
+            command=self._on_timer_toggle,
+            bg="#111827",
+            fg="#fbbf24",
+            selectcolor="#0f172a",
+            activebackground="#111827",
+            activeforeground="#fbbf24",
+            font=("Segoe UI", 9),
+        ).pack(side="left")
+
+        tk.Spinbox(r3, from_=0, to=60, width=3, textvariable=self.timer_min_var).pack(side="left", padx=(4, 2))
+        tk.Label(r3, text="น.", bg="#111827", fg="#e2e8f0", font=("Segoe UI", 9)).pack(side="left", padx=(0, 4))
+
+        tk.Spinbox(r3, from_=0, to=59, width=3, textvariable=self.timer_sec_var).pack(side="left", padx=(0, 2))
+        tk.Label(r3, text="วิ", bg="#111827", fg="#e2e8f0", font=("Segoe UI", 9)).pack(side="left", padx=(0, 6))
+
+        tk.Button(
+            r3,
+            text="อ่านเวลาตอนนี้",
+            font=("Segoe UI", 8),
+            bg="#1e293b",
+            fg="#38bdf8",
+            relief="flat",
+            padx=7,
+            pady=2,
+            cursor="hand2",
+            command=self._trigger_ocr_async,
+        ).pack(side="right", padx=(4, 0))
+
+        tk.Button(
+            r3,
+            text="ทดสอบคลิก #1",
+            font=("Segoe UI", 8),
+            bg="#1e293b",
+            fg="#e2e8f0",
+            relief="flat",
+            padx=7,
+            pady=2,
+            cursor="hand2",
+            command=self._test_click_slot1,
+        ).pack(side="right")
+
+        self.log_lbl = tk.Label(
+            self.drawer,
+            text="พร้อมทำงาน (คีย์ลัด เริ่ม/หยุด: ปุ่ม End)",
+            font=("Consolas", 8),
+            bg="#0f172a",
+            fg="#94a3b8",
+            anchor="w",
+            padx=6,
+            pady=4,
+        )
+        self.log_lbl.pack(fill="x")
+
+    # -----------------------------------------------------------------------
+    # HUD Positioning & Settings Drawer
+    # -----------------------------------------------------------------------
+    def _position_hud(self):
+        self.root.update_idletasks()
+        self.root.geometry(f"+{int(self.hud_x)}+{int(self.hud_y)}")
+
+    def _hud_press(self, event):
+        self._hud_drag_x = event.x_root - self.hud_x
+        self._hud_drag_y = event.y_root - self.hud_y
+
+    def _hud_drag(self, event):
+        self.hud_x = event.x_root - self._hud_drag_x
+        self.hud_y = event.y_root - self._hud_drag_y
+        self.root.geometry(f"+{int(self.hud_x)}+{int(self.hud_y)}")
+
+    def toggle_settings(self):
+        self.settings_open = not self.settings_open
+        if self.settings_open:
+            self.drawer.pack(fill="x")
+            self.gear_btn.config(fg="#38bdf8")
+        else:
+            self.drawer.pack_forget()
+            self.gear_btn.config(fg="#94a3b8")
+
+    def _set_status(self, text: str, color: str = "#94a3b8"):
+        def _apply():
+            self.status_lbl.config(text=text, fg=color)
+            self.log_lbl.config(text=f"[{time.strftime('%H:%M:%S')}] {text}")
+            self.count_lbl.config(text=f"กดแล้ว {self.click_count}")
+
+        self.root.after(0, _apply)
+
+    def _on_slots_changed(self):
+        n = int(self.num_slots_var.get())
+        self.overlay.set_num_slots(n)
+        self.base_colors.clear()
+        self._save_config()
+
+    def _on_overlay_moved(self):
+        # Clear cached colors when moved so next start samples fresh colors at new spot
+        self.base_colors.clear()
+        self._save_config()
+        self._set_status("อัปเดตตำแหน่งกรอบแล้ว — กด ▶ เริ่มบอท ได้เลย", "#38bdf8")
+
+    # -----------------------------------------------------------------------
+    # Lock / Calibration / Test
+    # -----------------------------------------------------------------------
+    def toggle_lock(self):
+        if self.running:
+            self.stop_bot()
+            self.overlay.set_locked(False)
+            self.lock_btn.config(text="🔓 จัดวางกรอบ", bg="#1e293b", fg="#e2e8f0")
+            self._set_status("ปลดล็อกกรอบแล้ว — ลากจัดตำแหน่งได้เลย", "#38bdf8")
+            return
+
+        new_lock = not self.overlay.locked
+        self.overlay.set_locked(new_lock)
+        if new_lock:
+            self.lock_btn.config(text="🔒 ล็อกแล้ว", bg="#0f172a", fg="#38bdf8")
+            self._set_status("ล็อกกรอบแล้ว (คลิกทะลุไปเกมได้ปกติ)", "#38bdf8")
+        else:
+            self.lock_btn.config(text="🔓 จัดวางกรอบ", bg="#1e293b", fg="#e2e8f0")
+            self._set_status("โหมดจัดวาง — ลากกรอบทับปุ่ม 'กำลังโต'", "#94a3b8")
+
+    def recalibrate_colors(self):
+        was_locked = self.overlay.locked
+        if not was_locked:
+            self.overlay.set_locked(True)
+            self.root.update()
+            time.sleep(0.06)
+        centers = self.overlay.get_screen_centers()
+        samples = [sample_button_color(x, y) for (x, y) in centers]
+        self.base_colors = smart_baseline(samples)
+        if not was_locked:
+            self.overlay.set_locked(False)
+        self._save_config()
+        self._set_status(f"จำสีปกติครบ {len(self.base_colors)} ช่องแล้ว", "#4ade80")
+
+    def _test_click_slot1(self):
+        centers = self.overlay.get_screen_centers()
+        if not centers:
+            return
+        was_locked = self.overlay.locked
+        self.overlay.set_locked(True)
+        cx, cy = centers[0]
+        rest = (cx, cy - 75)
+        self._set_status(f"กำลังทดสอบคลิกช่อง 1 ({cx}, {cy})...", "#38bdf8")
+
+        def _do():
+            click_at(cx, cy, rest_pos=rest)
+            if not was_locked and not self.running:
+                self.overlay.set_locked(False)
+
+        self.root.after(600, _do)
+
+    # -----------------------------------------------------------------------
+    # Start / Stop Bot
+    # -----------------------------------------------------------------------
+    def _poll_hotkey(self):
+        pressed = bool(user32.GetAsyncKeyState(VK_END) & 0x8000)
+        if pressed and not self._end_prev:
+            self.toggle_bot()
+        self._end_prev = pressed
+        self.root.after(80, self._poll_hotkey)
+
+    def toggle_bot(self):
+        if self.running:
+            self.stop_bot()
+        else:
+            self.start_bot()
+
+    def _on_auto_ocr_toggle(self):
+        if self.auto_ocr_var.get():
+            self.timer_mode_var.set(False)
+            self.next_timer_ts = 0.0
+            if self.running:
+                self._trigger_ocr_async()
+        else:
+            if not self.timer_mode_var.get():
+                self._update_timer_badge("")
+        self._save_config()
+
+    def _on_timer_toggle(self):
+        if self.timer_mode_var.get():
+            self.auto_ocr_var.set(False)
+            if self.running:
+                period = max(5, int(self.timer_min_var.get()) * 60 + int(self.timer_sec_var.get()))
+                self.next_timer_ts = time.time() + period
+        elif not self.auto_ocr_var.get():
+            self._update_timer_badge("")
+        self._save_config()
+
+    def _trigger_ocr_async(self):
+        if self.ocr_in_progress:
+            return
+        self.ocr_in_progress = True
+        self.last_ocr_attempt = time.time()
+
+        def _worker():
+            try:
+                sx, sy, sw, sh = self.overlay.get_timer_scan_rect()
+                timers = read_timers_from_screen(sx, sy, sw, sh)
+                if timers:
+                    # If all cows are close together (<=20s apart), wait for max+2s to feed all at once.
+                    # Otherwise feed the earliest cow (min+2s) and re-read after.
+                    chosen = (max(timers) + 2) if (max(timers) - min(timers) <= 20) else (min(timers) + 2)
+                    self.next_timer_ts = time.time() + chosen
+                    mm, ss = divmod(chosen, 60)
+                    found_str = ", ".join(f"{t // 60}:{t % 60:02d}" for t in timers[:5])
+                    self._set_status(f"อ่านเวลาจากจอได้ ({found_str}) -> กดใน {mm:02d}:{ss:02d}", "#38bdf8")
+                else:
+                    self._set_status("ยังไม่พบตัวเลขเวลา 'หิวใน' บนจอ (จะลองอ่านใหม่อัตโนมัติ)", "#fbbf24")
+            finally:
+                self.ocr_in_progress = False
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _update_timer_badge(self, text: str):
+        self.root.after(0, lambda: self.timer_badge.config(text=text))
+
+    def start_bot(self):
+        self.overlay.set_locked(True)
+        self.lock_btn.config(text="🔓 แก้ตำแหน่ง", bg="#1e293b", fg="#fbbf24")
+        self.root.update()
+        time.sleep(0.06)
+
+        centers = self.overlay.get_screen_centers()
+        if len(self.base_colors) != len(centers):
+            samples = [sample_button_color(x, y) for (x, y) in centers]
+            self.base_colors = smart_baseline(samples)
+
+        self._save_config()
+        self.running = True
+        self.stop_event.clear()
+        self.last_click_times = [0.0] * len(centers)
+        self.next_timer_ts = 0.0
+        self.last_ocr_attempt = 0.0
+
+        if self.timer_mode_var.get():
+            period = max(5, int(self.timer_min_var.get()) * 60 + int(self.timer_sec_var.get()))
+            self.next_timer_ts = time.time() + period
+        elif self.auto_ocr_var.get():
+            self._trigger_ocr_async()
+
+        self.start_btn.config(text="⏹ หยุดบอท", bg="#dc2626", activebackground="#b91c1c")
+        self.dot_label.config(fg="#22c55e")
+        self._set_status("กำลังเฝ้าดูทั้ง 5 ช่อง + อ่านเวลาจากจอ... (เล่นเว็บอีกจอได้เลย)", "#4ade80")
+
+        self.worker_thread = threading.Thread(target=self._bot_loop, daemon=True)
+        self.worker_thread.start()
+
+    def stop_bot(self):
+        self.running = False
+        self.stop_event.set()
+        self.start_btn.config(text="▶ เริ่มบอท", bg="#16a34a", activebackground="#15803d")
+        self.dot_label.config(fg="#64748b")
+        self._update_timer_badge("")
+        self._set_status("หยุดทำงานแล้ว (กด '🔓 แก้ตำแหน่ง' เพื่อขยับกรอบ)", "#94a3b8")
+
+    def _bot_loop(self):
+        while not self.stop_event.is_set():
+            try:
+                pause_unfocused = bool(self.pause_unfocused_var.get())
+                color_mode = bool(self.color_mode_var.get())
+                timer_mode = bool(self.timer_mode_var.get())
+                sensitivity = int(self.sensitivity_var.get())
+                cooldown = float(self.cooldown_var.get())
+                centers = self.overlay.get_screen_centers()
+
+                if pause_unfocused:
+                    title = get_foreground_window_title()
+                    if "fivem" not in title.lower():
+                        for i in range(len(centers)):
+                            self.root.after(
+                                0, lambda idx=i: self.overlay.set_slot_visual(idx, "รอ FiveM", "#64748b")
+                            )
+                        self.stop_event.wait(0.45)
+                        continue
+
+                # Check that FiveM is actually visible underneath the overlay (works even when browsing on monitor 2!)
+                target_hwnd = get_root_window_at(centers[0][0], centers[0][1])
+                if "fivem" not in get_window_title(target_hwnd).lower():
+                    for i in range(len(centers)):
+                        self.root.after(
+                            0, lambda idx=i: self.overlay.set_slot_visual(idx, "บังจอเกม", "#64748b")
+                        )
+                    self.stop_event.wait(0.5)
+                    continue
+
+                now = time.time()
+                rest_pos = (centers[0][0], centers[0][1] - 75)
+                box_h = max(24, self.overlay.h - self.overlay.HEADER_H - 5)
+
+                # Sample buttons first so we can check if the Farm menu is open or closed
+                samples = [sample_button_color(x, y) for (x, y) in centers]
+
+                if is_farm_menu_closed(centers, samples, box_h):
+                    self.closed_streak += 1
+                    for i in range(len(samples)):
+                        self.root.after(
+                            0, lambda idx=i: self.overlay.set_slot_visual(idx, "เมนูปิด", "#fbbf24")
+                        )
+                    if (
+                        self.auto_open_h_var.get()
+                        and self.closed_streak >= 2
+                        and (now - self.last_h_press_ts) >= 5.0
+                    ):
+                        self.last_h_press_ts = now
+                        self.closed_streak = 0
+                        self._set_status("พบว่าเมนูเลี้ยงสัตว์ปิดอยู่ -> กด H เปิดเมนูให้แล้ว!", "#4ade80")
+                        press_h_and_restore(target_hwnd=target_hwnd)
+                        # After opening menu, trigger fresh OCR read
+                        if self.auto_ocr_var.get():
+                            self.next_timer_ts = 0.0
+                            self.last_ocr_attempt = time.time() - 10.0
+                        self.stop_event.wait(1.2)
+                        continue
+                    self.stop_event.wait(0.5)
+                    continue
+                else:
+                    self.closed_streak = 0
+
+                # --- 1) Auto-OCR / Manual Timer Sweep Mode ---
+                auto_ocr = bool(self.auto_ocr_var.get())
+                if auto_ocr or timer_mode:
+                    if auto_ocr and self.next_timer_ts <= 0:
+                        self._update_timer_badge("⏱ อ่านจอ...")
+                        if not self.ocr_in_progress and (now - self.last_ocr_attempt) >= 12.0:
+                            self._trigger_ocr_async()
+                    elif self.next_timer_ts > 0:
+                        remain = self.next_timer_ts - now
+                        if remain <= 0:
+                            self._update_timer_badge("⏱ กดทุกช่อง!")
+                            for i in range(len(centers)):
+                                self.root.after(
+                                    0, lambda idx=i: self.overlay.set_slot_visual(idx, "กดตามเวลา!", "#fbbf24")
+                                )
+                            click_all_and_restore(centers, rest_pos=rest_pos, target_hwnd=target_hwnd)
+                            self.click_count += len(centers)
+                            self.last_click_times = [time.time()] * len(centers)
+                            if auto_ocr:
+                                # Re-read the fresh timer from the screen after UI updates (~3s)
+                                self.next_timer_ts = 0.0
+                                self.last_ocr_attempt = time.time() - 9.0
+                                self._set_status(f"ครบเวลา! กดครบ {len(centers)} ช่องแล้ว — กำลังอ่านเวลารอบถัดไป...", "#fbbf24")
+                            else:
+                                period = max(5, int(self.timer_min_var.get()) * 60 + int(self.timer_sec_var.get()))
+                                self.next_timer_ts = time.time() + period
+                                self._set_status(f"ครบเวลา! กดครบ {len(centers)} ช่องแล้ว", "#fbbf24")
+                            self.stop_event.wait(0.5)
+                            continue
+                        else:
+                            mm, ss = divmod(int(remain), 60)
+                            self._update_timer_badge(f"⏱ {mm:02d}:{ss:02d}")
+                else:
+                    self._update_timer_badge("")
+
+                # --- 2) Color Detection Mode (จับสีปุ่ม ให้อาหาร / เก็บเกี่ยว) ---
+                if not color_mode:
+                    self.stop_event.wait(0.45)
+                    continue
+
+                # Collect all slots ready right now so we only switch to FiveM ONCE per cycle!
+                to_click: list[tuple[int, tuple[int, int], str, str]] = []
+                for i, ((cx, cy), rgb) in enumerate(zip(centers, samples)):
+                    base = self.base_colors[i] if i < len(self.base_colors) else (28, 35, 48)
+                    label, should_click, color = classify_button(rgb, base, sensitivity)
+
+                    if should_click:
+                        elapsed = now - self.last_click_times[i]
+                        if elapsed >= cooldown:
+                            to_click.append((i, (cx, cy), label, color))
+                            self.root.after(
+                                0,
+                                lambda idx=i, lb=label, col=color: self.overlay.set_slot_visual(
+                                    idx, f"{lb}!", col
+                                ),
+                            )
+                        else:
+                            rem = cooldown - elapsed
+                            self.root.after(
+                                0,
+                                lambda idx=i, r=rem: self.overlay.set_slot_visual(
+                                    idx, f"{r:.0f}s", "#38bdf8"
+                                ),
+                            )
+                    else:
+                        self.root.after(
+                            0,
+                            lambda idx=i, lb=label, col=color: self.overlay.set_slot_visual(
+                                idx, lb, col
+                            ),
+                        )
+
+                if to_click and not self.stop_event.is_set():
+                    click_all_and_restore(
+                        [pt for (_i, pt, _lb, _col) in to_click],
+                        rest_pos=rest_pos,
+                        target_hwnd=target_hwnd,
+                    )
+                    done_ts = time.time()
+                    for idx, _pt, _lb, _col in to_click:
+                        self.last_click_times[idx] = done_ts
+                    self.click_count += len(to_click)
+                    slots_str = ", ".join(f"#{idx + 1}" for (idx, _pt, _lb, _col) in to_click)
+                    first_label = to_click[0][2]
+                    first_color = to_click[0][3]
+                    self._set_status(f"กดช่อง {slots_str} ({first_label}) แล้ว!", first_color)
+
+                self.stop_event.wait(0.45)
+            except Exception as exc:
+                self._set_status(f"Error: {exc}", "#f87171")
+                self.stop_event.wait(1.0)
+
+    # -----------------------------------------------------------------------
+    # Config Persistence
+    # -----------------------------------------------------------------------
+    def _save_config(self):
+        data = {
+            "hud_x": self.hud_x,
+            "hud_y": self.hud_y,
+            "ov_x": self.overlay.x,
+            "ov_y": self.overlay.y,
+            "ov_w": self.overlay.w,
+            "ov_h": self.overlay.h,
+            "num_slots": int(self.num_slots_var.get()),
+            "sensitivity": int(self.sensitivity_var.get()),
+            "cooldown": float(self.cooldown_var.get()),
+            "pause_unfocused": bool(self.pause_unfocused_var.get()),
+            "color_mode": bool(self.color_mode_var.get()),
+            "auto_ocr": bool(self.auto_ocr_var.get()),
+            "auto_open_h": bool(self.auto_open_h_var.get()),
+            "timer_mode": bool(self.timer_mode_var.get()),
+            "timer_min": int(self.timer_min_var.get()),
+            "timer_sec": int(self.timer_sec_var.get()),
+            "base_colors": self.base_colors,
+        }
+        try:
+            with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+        except Exception:
+            pass
+
+    def _load_config(self):
+        cfg_file = CONFIG_PATH if os.path.exists(CONFIG_PATH) else LEGACY_CONFIG_PATH
+        if not os.path.exists(cfg_file):
+            return
+        try:
+            with open(cfg_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if "hud_x" in data and "hud_y" in data:
+                self.hud_x = int(data["hud_x"])
+                self.hud_y = int(data["hud_y"])
+            if all(k in data for k in ("ov_x", "ov_y", "ov_w", "ov_h")):
+                self.overlay.set_geometry(data["ov_x"], data["ov_y"], data["ov_w"], data["ov_h"])
+            if "num_slots" in data:
+                self.num_slots_var.set(int(data["num_slots"]))
+                self.overlay.set_num_slots(int(data["num_slots"]))
+            if "sensitivity" in data:
+                self.sensitivity_var.set(int(data["sensitivity"]))
+            if "cooldown" in data:
+                self.cooldown_var.set(float(data["cooldown"]))
+            if "pause_unfocused" in data:
+                self.pause_unfocused_var.set(bool(data["pause_unfocused"]))
+            if "color_mode" in data:
+                self.color_mode_var.set(bool(data["color_mode"]))
+            if "auto_ocr" in data:
+                self.auto_ocr_var.set(bool(data["auto_ocr"]))
+            if "auto_open_h" in data:
+                self.auto_open_h_var.set(bool(data["auto_open_h"]))
+            if "timer_mode" in data:
+                self.timer_mode_var.set(bool(data["timer_mode"]))
+            if "timer_min" in data:
+                self.timer_min_var.set(int(data["timer_min"]))
+            if "timer_sec" in data:
+                self.timer_sec_var.set(int(data["timer_sec"]))
+            if "base_colors" in data:
+                self.base_colors = [tuple(c) for c in data["base_colors"]]
+        except Exception:
+            pass
+
+    def _on_close(self):
+        self.stop_event.set()
+        self._save_config()
+        self.root.destroy()
+
+
+def main():
+    root = tk.Tk()
+    FarmBotHUD(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

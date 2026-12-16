@@ -1,0 +1,3 @@
+# Build-only dependencies (runtime uses Python stdlib + Windows API)
+pyinstaller>=6.0.0
+pillow>=10.0.0
