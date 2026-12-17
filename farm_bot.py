@@ -80,7 +80,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.1"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -651,12 +651,13 @@ def parse_stack_count(ocr_text: str) -> int | None:
 
 
 def parse_animal_count(ocr_text: str) -> tuple[int, int] | None:
-    """Parse 'สัตว์ 5/5' or '0/5' badge from the top-right of Wavevy Farm UI."""
+    """Parse 'สัตว์ 5/5' or '0/5' (including OCR 'O/5') badge from the top-right of Wavevy Farm UI."""
     if not ocr_text:
         return None
-    m = re.search(r"(\d)\s*[/|Il]\s*([1-6])", ocr_text)
+    m = re.search(r"([0-6Oo])\s*[/|Il]\s*([1-6])", ocr_text)
     if m:
-        cur, mx = int(m.group(1)), int(m.group(2))
+        raw_cur = "0" if m.group(1) in ("O", "o") else m.group(1)
+        cur, mx = int(raw_cur), int(m.group(2))
         if cur <= mx:
             return cur, mx
     return None
@@ -1918,6 +1919,7 @@ class FarmBotHUD:
         self.last_click_times = [0.0] * len(centers)
         self.next_timer_ts = 0.0
         self.last_ocr_attempt = 0.0
+        self.last_cow_check_ts = 0.0
         self._minimized_for_cycle = False
         self._startup_menu_checked = False
 
@@ -2535,16 +2537,32 @@ class FarmBotHUD:
                 # On first start, verify Farm UI is actually open via 'สัตว์ X/5'; if not, press H immediately
                 if not self._startup_menu_checked:
                     self._startup_menu_checked = True
-                    if self.auto_open_h_var.get():
+                    _sh, parsed_start = self._detect_farm_panel_state()
+                    if parsed_start is None and self.auto_open_h_var.get():
+                        self.last_h_press_ts = now
+                        self._set_status("เริ่มบอทแต่ยังไม่พบหน้าต่างเลี้ยงสัตว์ -> กด H เปิดเมนูให้แล้ว!", "#4ade80")
+                        press_h_and_restore(target_hwnd=target_hwnd)
+                        if self.auto_ocr_var.get():
+                            self.next_timer_ts = 0.0
+                            self.last_ocr_attempt = time.time() - 10.0
+                        if self.stop_event.wait(1.2):
+                            break
                         _sh, parsed_start = self._detect_farm_panel_state()
-                        if parsed_start is None:
-                            self.last_h_press_ts = now
-                            self._set_status("เริ่มบอทแต่ยังไม่พบหน้าต่างเลี้ยงสัตว์ -> กด H เปิดเมนูให้แล้ว!", "#4ade80")
-                            press_h_and_restore(target_hwnd=target_hwnd)
-                            if self.auto_ocr_var.get():
-                                self.next_timer_ts = 0.0
-                                self.last_ocr_attempt = time.time() - 10.0
-                            self.stop_event.wait(1.2)
+                    # If farm has empty slots (e.g. 0/5 on fresh login), buy/place cows right away!
+                    if parsed_start is not None and parsed_start[0] < parsed_start[1]:
+                        if self.auto_manage_cows_var.get():
+                            self._manage_cows_if_needed(target_hwnd, centers, box_h, force=True)
+                            if self.stop_event.is_set() or not self.running:
+                                break
+                            self.stop_event.wait(0.8)
+                            continue
+                        elif parsed_start[0] == 0:
+                            # Even if full inventory cow manager is off, buy Charolais on empty 0/5 farm startup
+                            self._set_status("คอกว่าง 0/5 ตอนเริ่มบอท -> กำลังซื้อ Charolais ให้ 5 ตัว...", "#4ade80")
+                            self._select_breed_and_place(target_hwnd, "Charolais", parsed_start[1], is_shrunk=True)
+                            self.next_timer_ts = 0.0
+                            self.last_ocr_attempt = time.time() - 10.0
+                            self.stop_event.wait(0.8)
                             continue
 
                 samples = [sample_button_color(x, y) for (x, y) in centers]
