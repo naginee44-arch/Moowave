@@ -24,9 +24,30 @@ except Exception:
 user32 = ctypes.windll.user32
 gdi32 = ctypes.windll.gdi32
 shell32 = ctypes.windll.shell32
+kernel32 = ctypes.windll.kernel32
+
+# Explicit 64-bit safe prototypes for Win32 clipboard APIs
+kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalLock.restype = ctypes.c_void_p
+kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalUnlock.restype = wintypes.BOOL
+user32.OpenClipboard.argtypes = [wintypes.HWND]
+user32.OpenClipboard.restype = wintypes.BOOL
+user32.EmptyClipboard.argtypes = []
+user32.EmptyClipboard.restype = wintypes.BOOL
+user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+user32.SetClipboardData.restype = wintypes.HANDLE
+user32.CloseClipboard.argtypes = []
+user32.CloseClipboard.restype = wintypes.BOOL
 
 # Win32 Constants
 VK_END = 0x23
+VK_BACK = 0x08
+VK_CONTROL = 0x11
+VK_A = 0x41
+VK_V = 0x56
 GWL_EXSTYLE = -20
 WS_EX_LAYERED = 0x00080000
 WS_EX_TRANSPARENT = 0x00000020
@@ -39,13 +60,19 @@ INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
 MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
+MOUSEEVENTF_RIGHTDOWN = 0x0008
+MOUSEEVENTF_RIGHTUP = 0x0010
 KEYEVENTF_SCANCODE = 0x0008
 KEYEVENTF_KEYUP = 0x0002
+SCAN_ESC = 0x01
+SCAN_T = 0x14
 SCAN_H = 0x23  # Hardware scan code for 'H' key (works in FiveM / DirectInput)
+CF_UNICODETEXT = 13
+GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.2.0"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -285,6 +312,109 @@ def click_at(x: int, y: int, rest_pos: tuple[int, int] | None = None):
         user32.SetCursorPos(int(rest_pos[0]), int(rest_pos[1]))
 
 
+def right_click_at(x: int, y: int):
+    """Move cursor to (x, y) and send a right click via SendInput."""
+    user32.SetCursorPos(int(x), int(y))
+    time.sleep(0.05)
+
+    extra = ctypes.c_ulong(0)
+    down = INPUT(
+        type=INPUT_MOUSE,
+        mi=MOUSEINPUT(0, 0, 0, MOUSEEVENTF_RIGHTDOWN, 0, ctypes.pointer(extra)),
+    )
+    up = INPUT(
+        type=INPUT_MOUSE,
+        mi=MOUSEINPUT(0, 0, 0, MOUSEEVENTF_RIGHTUP, 0, ctypes.pointer(extra)),
+    )
+    user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(INPUT))
+    time.sleep(0.05)
+    user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
+    time.sleep(0.05)
+
+
+def send_scan_key(scan_code: int, hold: float = 0.07):
+    """Send a hardware scan code key press/release via SendInput."""
+    extra = ctypes.c_ulong(0)
+    down = INPUT(
+        type=INPUT_KEYBOARD,
+        ki=KEYBDINPUT(0, scan_code, KEYEVENTF_SCANCODE, 0, ctypes.pointer(extra)),
+    )
+    up = INPUT(
+        type=INPUT_KEYBOARD,
+        ki=KEYBDINPUT(0, scan_code, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP, 0, ctypes.pointer(extra)),
+    )
+    user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(INPUT))
+    time.sleep(hold)
+    user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
+    time.sleep(0.06)
+
+
+def send_vk_key(vk_code: int, hold: float = 0.04):
+    extra = ctypes.c_ulong(0)
+    down = INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(vk_code, 0, 0, 0, ctypes.pointer(extra)))
+    up = INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(vk_code, 0, KEYEVENTF_KEYUP, 0, ctypes.pointer(extra)))
+    user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(INPUT))
+    time.sleep(hold)
+    user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
+    time.sleep(0.04)
+
+
+def send_vk_combo(mod_vk: int, key_vk: int):
+    """Send a key combination like Ctrl+A or Ctrl+V."""
+    extra = ctypes.c_ulong(0)
+    m_dn = INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(mod_vk, 0, 0, 0, ctypes.pointer(extra)))
+    k_dn = INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(key_vk, 0, 0, 0, ctypes.pointer(extra)))
+    k_up = INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(key_vk, 0, KEYEVENTF_KEYUP, 0, ctypes.pointer(extra)))
+    m_up = INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(mod_vk, 0, KEYEVENTF_KEYUP, 0, ctypes.pointer(extra)))
+    user32.SendInput(1, ctypes.byref(m_dn), ctypes.sizeof(INPUT))
+    time.sleep(0.03)
+    user32.SendInput(1, ctypes.byref(k_dn), ctypes.sizeof(INPUT))
+    time.sleep(0.04)
+    user32.SendInput(1, ctypes.byref(k_up), ctypes.sizeof(INPUT))
+    time.sleep(0.03)
+    user32.SendInput(1, ctypes.byref(m_up), ctypes.sizeof(INPUT))
+    time.sleep(0.05)
+
+
+def set_clipboard_text(text: str) -> bool:
+    """Copy Unicode text to Windows clipboard using 64-bit safe Win32 APIs."""
+    encoded = (text + "\x00").encode("utf-16-le")
+    for _ in range(5):
+        if user32.OpenClipboard(None):
+            try:
+                user32.EmptyClipboard()
+                hmem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(encoded))
+                if not hmem:
+                    return False
+                ptr = kernel32.GlobalLock(hmem)
+                if not ptr:
+                    return False
+                try:
+                    ctypes.memmove(ptr, encoded, len(encoded))
+                finally:
+                    kernel32.GlobalUnlock(hmem)
+                user32.SetClipboardData(CF_UNICODETEXT, hmem)
+                return True
+            finally:
+                user32.CloseClipboard()
+        time.sleep(0.05)
+    return False
+
+
+def paste_text_at(x: int, y: int, text: str):
+    """Click an input box, clear it, and paste Unicode text (works for Thai & English in FiveM NUI)."""
+    click_at(x, y, rest_pos=None)
+    time.sleep(0.12)
+    send_vk_combo(VK_CONTROL, VK_A)
+    send_vk_key(VK_BACK)
+    time.sleep(0.08)
+    if text:
+        set_clipboard_text(text)
+        time.sleep(0.05)
+        send_vk_combo(VK_CONTROL, VK_V)
+        time.sleep(0.30)
+
+
 def click_and_restore(
     x: int,
     y: int,
@@ -450,13 +580,10 @@ def classify_button(
     return ("กำลังโต", False, "#475569")
 
 
-def read_timers_from_screen(x: int, y: int, w: int, h: int) -> list[int]:
-    """
-    Capture the timer strip above the 5 buttons using Windows built-in OCR
-    and return a list of detected countdowns in seconds (from 'M:SS' text).
-    """
-    if not os.path.exists(OCR_SCRIPT_PATH):
-        return []
+def read_text_from_screen(x: int, y: int, w: int, h: int) -> str:
+    """Capture a screen rectangle and recognize text using Windows built-in OCR."""
+    if not os.path.exists(OCR_SCRIPT_PATH) or w < 20 or h < 10:
+        return ""
     try:
         proc = subprocess.run(
             [
@@ -477,20 +604,63 @@ def read_timers_from_screen(x: int, y: int, w: int, h: int) -> list[int]:
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="ignore",
             timeout=8,
             creationflags=CREATE_NO_WINDOW,
         )
-        out = proc.stdout or ""
-        timers = []
-        for m_str, s_str in re.findall(r"(\d{1,2})\s*:\s*(\d{2})", out):
-            m, s = int(m_str), int(s_str)
-            if 0 <= m <= 59 and 0 <= s <= 59:
-                total = m * 60 + s
-                if 1 <= total <= 3600:
-                    timers.append(total)
-        return timers
+        return (proc.stdout or "").strip()
     except Exception:
-        return []
+        return ""
+
+
+def parse_stack_count(ocr_text: str) -> int | None:
+    """Parse inventory stack counts like '5|10', '10|10', '3|10' from OCR text."""
+    if not ocr_text:
+        return None
+    # Match 'N|10' (allowing common OCR confusions of '|' as '/', 'I', 'l', '!')
+    m = re.search(r"(\d{1,3})\s*[|/Il!]\s*(\d{1,3})", ocr_text)
+    if m:
+        return int(m.group(1))
+    return None
+
+
+def parse_animal_count(ocr_text: str) -> tuple[int, int] | None:
+    """Parse 'สัตว์ 5/5' or '0/5' badge from the top-right of Wavevy Farm UI."""
+    if not ocr_text:
+        return None
+    m = re.search(r"(\d)\s*[/|Il]\s*([1-6])", ocr_text)
+    if m:
+        cur, mx = int(m.group(1)), int(m.group(2))
+        if cur <= mx:
+            return cur, mx
+    return None
+
+
+def parse_hunger_value(ocr_text: str) -> int | None:
+    """Parse hunger integer (0..100) from the HUD hunger badge."""
+    if not ocr_text:
+        return None
+    nums = [int(n) for n in re.findall(r"\b(\d{1,3})\b", ocr_text) if 0 <= int(n) <= 100]
+    if not nums:
+        return None
+    return nums[0]
+
+
+def read_timers_from_screen(x: int, y: int, w: int, h: int) -> list[int]:
+    """
+    Capture the timer strip above the 5 buttons using Windows built-in OCR
+    and return a list of detected countdowns in seconds (from 'M:SS' text).
+    """
+    out = read_text_from_screen(x, y, w, h)
+    timers = []
+    for m_str, s_str in re.findall(r"(\d{1,2})\s*:\s*(\d{2})", out):
+        m, s = int(m_str), int(s_str)
+        if 0 <= m <= 59 and 0 <= s <= 59:
+            total = m * 60 + s
+            if 1 <= total <= 3600:
+                timers.append(total)
+    return timers
 
 
 def smart_baseline(samples: list[tuple[int, int, int]]) -> list[tuple[int, int, int]]:
@@ -619,6 +789,32 @@ class TargetOverlay:
         scan_h = int(box_h * 2.6)
         return (int(self.x), int(scan_y), int(self.w), int(scan_h))
 
+    def get_farm_controls(self) -> dict:
+        """
+        Compute proportional coordinates of Wavevy Farm UI controls
+        relative to the 5-button overlay (ov_x, btn_top, ov_w).
+        """
+        w = max(200, int(self.w))
+        btn_top = int(self.y + self.HEADER_H)
+        ctrl_y = int(btn_top - 0.274 * w)
+        return {
+            "prev_btn": (int(self.x + 0.018 * w), ctrl_y),
+            "next_btn": (int(self.x + 0.251 * w), ctrl_y),
+            "buy_btn": (int(self.x + 0.322 * w), ctrl_y),
+            "breed_rect": (
+                int(self.x + 0.045 * w),
+                int(btn_top - 0.315 * w),
+                int(0.185 * w),
+                int(0.075 * w),
+            ),
+            "count_rect": (
+                int(self.x + 0.74 * w),
+                int(btn_top - 0.385 * w),
+                int(0.14 * w),
+                int(0.065 * w),
+            ),
+        }
+
     def get_screen_centers(self) -> list[tuple[int, int]]:
         """Absolute screen center (x, y) of each slot box."""
         centers = []
@@ -725,6 +921,114 @@ class TargetOverlay:
 
 
 # ---------------------------------------------------------------------------
+# Mini Draggable Overlay for Hunger HUD Number (ลากไปแปะทับตัวเลขความหิว)
+# ---------------------------------------------------------------------------
+class HungerOverlay:
+    HEADER_H = 18
+
+    def __init__(self, master: tk.Tk, on_moved):
+        self.master = master
+        self.on_moved = on_moved
+
+        self.win = tk.Toplevel(master)
+        self.win.overrideredirect(True)
+        self.win.attributes("-topmost", True)
+        self.win.configure(bg=TRANSPARENT_KEY)
+        self.win.wm_attributes("-transparentcolor", TRANSPARENT_KEY)
+
+        self.x = 120
+        self.y = 950
+        self.w = 64
+        self.h = 54
+        self.locked = False
+        self.visible = False
+        self.last_val: int | None = None
+
+        self._drag_x = 0
+        self._drag_y = 0
+        self._orig = (0, 0)
+
+        self.canvas = tk.Canvas(
+            self.win,
+            bg=TRANSPARENT_KEY,
+            highlightthickness=0,
+            bd=0,
+            cursor="fleur",
+        )
+        self.canvas.pack(fill="both", expand=True)
+        self.canvas.bind("<ButtonPress-1>", self._on_press)
+        self.canvas.bind("<B1-Motion>", self._on_drag)
+        self.canvas.bind("<ButtonRelease-1>", self._on_release)
+
+        self._apply_geometry()
+        self.redraw()
+        self.win.withdraw()
+
+    def set_visible(self, visible: bool):
+        self.visible = visible
+        if visible:
+            self.win.deiconify()
+            self.win.attributes("-topmost", True)
+            if self.locked:
+                set_click_through(self.win, True)
+        else:
+            self.win.withdraw()
+
+    def set_geometry(self, x: int, y: int, w: int = 64, h: int = 54):
+        self.x = int(x)
+        self.y = int(y)
+        self.w = max(44, int(w))
+        self.h = max(38, int(h))
+        self._apply_geometry()
+        self.redraw()
+
+    def _apply_geometry(self):
+        self.win.geometry(f"{self.w}x{self.h}+{self.x}+{self.y}")
+
+    def set_locked(self, locked: bool):
+        self.locked = locked
+        set_click_through(self.win, locked)
+        self.canvas.config(cursor="arrow" if locked else "fleur")
+        self.redraw()
+
+    def set_value(self, val: int | None):
+        self.last_val = val
+        self.redraw()
+
+    def get_scan_rect(self) -> tuple[int, int, int, int]:
+        return (int(self.x + 2), int(self.y + self.HEADER_H), int(self.w - 4), int(self.h - self.HEADER_H - 2))
+
+    def redraw(self):
+        c = self.canvas
+        c.delete("all")
+        w, h = self.w, self.h
+        hh = self.HEADER_H
+        col = "#f97316" if (self.last_val is None or self.last_val > 10) else "#ef4444"
+        lbl = f"หิว {self.last_val}%" if self.last_val is not None else "หิว"
+        c.create_rectangle(1, 1, w - 2, hh - 1, fill="#0f172a", outline=col, width=1)
+        c.create_text(w // 2, hh // 2, text=lbl, fill=col, font=("Segoe UI", 8, "bold"))
+        c.create_rectangle(2, hh + 1, w - 3, h - 3, outline=col, width=2, fill=TRANSPARENT_KEY)
+
+    def _on_press(self, event):
+        if self.locked:
+            return
+        self._drag_x = event.x_root
+        self._drag_y = event.y_root
+        self._orig = (self.x, self.y)
+
+    def _on_drag(self, event):
+        if self.locked:
+            return
+        self.x = self._orig[0] + (event.x_root - self._drag_x)
+        self.y = self._orig[1] + (event.y_root - self._drag_y)
+        self._apply_geometry()
+
+    def _on_release(self, _event):
+        if not self.locked:
+            self.on_moved()
+
+
+# ---------------------------------------------------------------------------
 # Floating Control HUD (แถบควบคุมหลัก สวยๆ ลอยบนจอ)
 # ---------------------------------------------------------------------------
 class FarmBotHUD:
@@ -771,6 +1075,9 @@ class FarmBotHUD:
         self.auto_ocr_var = tk.BooleanVar(value=True)
         self.auto_open_h_var = tk.BooleanVar(value=True)
         self.auto_minimize_var = tk.BooleanVar(value=False)
+        self.auto_eat_var = tk.BooleanVar(value=False)
+        self.hunger_thresh_var = tk.IntVar(value=10)
+        self.auto_manage_cows_var = tk.BooleanVar(value=False)
         self.timer_mode_var = tk.BooleanVar(value=False)
         self.timer_min_var = tk.IntVar(value=7)
         self.timer_sec_var = tk.IntVar(value=20)
@@ -781,10 +1088,16 @@ class FarmBotHUD:
         self.closed_streak = 0
         self._bot_minimized = False
         self._minimized_for_cycle = False
+        self.last_hunger_check_ts = 0.0
+        self.last_eat_ts = 0.0
+        self.last_cow_check_ts = 0.0
+        self.inv_search_pos: tuple[int, int] = (0, 0)
+        self.inv_slot1_pos: tuple[int, int] = (0, 0)
 
-        # Build HUD + Overlay
+        # Build HUD + Overlays
         self._build_hud()
         self.overlay = TargetOverlay(self.root, self._on_overlay_moved)
+        self.hunger_overlay = HungerOverlay(self.root, self._save_config)
         self.root.bind("<Map>", self._on_root_map)
 
         self._load_config()
@@ -1043,6 +1356,63 @@ class FarmBotHUD:
             font=("Segoe UI", 9, "bold"),
         ).pack(side="left")
 
+        r2c = tk.Frame(self.drawer, bg="#111827")
+        r2c.pack(fill="x", pady=(0, 6))
+
+        tk.Checkbutton(
+            r2c,
+            text="กินข้าวเองเมื่อหิว ≤",
+            variable=self.auto_eat_var,
+            command=self._on_auto_eat_toggle,
+            bg="#111827",
+            fg="#f97316",
+            selectcolor="#0f172a",
+            activebackground="#111827",
+            activeforeground="#f97316",
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="left")
+
+        tk.Spinbox(r2c, from_=1, to=80, width=3, textvariable=self.hunger_thresh_var).pack(side="left", padx=(2, 2))
+        tk.Label(r2c, text="%", bg="#111827", fg="#f97316", font=("Segoe UI", 9)).pack(side="left", padx=(0, 10))
+
+        tk.Checkbutton(
+            r2c,
+            text="จัดการวัวอัตโนมัติ (A1 ครบ 10 / สลับพันธุ์ / ซื้อเพิ่ม)",
+            variable=self.auto_manage_cows_var,
+            command=self._save_config,
+            bg="#111827",
+            fg="#22d3ee",
+            selectcolor="#0f172a",
+            activebackground="#111827",
+            activeforeground="#22d3ee",
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="left")
+
+        r2d = tk.Frame(self.drawer, bg="#111827")
+        r2d.pack(fill="x", pady=(0, 6))
+
+        tk.Button(
+            r2d,
+            text="ตั้งจุดกระเป๋า (Search + ช่อง 1)",
+            font=("Segoe UI", 8),
+            bg="#1e293b",
+            fg="#22d3ee",
+            relief="flat",
+            padx=8,
+            pady=2,
+            cursor="hand2",
+            command=self._calibrate_inventory_points,
+        ).pack(side="left", padx=(0, 6))
+
+        self.inv_cal_lbl = tk.Label(
+            r2d,
+            text="(ยังไม่ตั้งจุดกระเป๋า — ใช้ค่าเริ่มต้นจอ 1080p)",
+            font=("Segoe UI", 8),
+            bg="#111827",
+            fg="#94a3b8",
+        )
+        self.inv_cal_lbl.pack(side="left")
+
         r3 = tk.Frame(self.drawer, bg="#111827")
         r3.pack(fill="x", pady=(0, 6))
 
@@ -1155,12 +1525,14 @@ class FarmBotHUD:
         if self.running:
             self.stop_bot()
             self.overlay.set_locked(False)
+            self.hunger_overlay.set_locked(False)
             self.lock_btn.config(text="🔓 จัดวางกรอบ", bg="#1e293b", fg="#e2e8f0")
             self._set_status("ปลดล็อกกรอบแล้ว — ลากจัดตำแหน่งได้เลย", "#38bdf8")
             return
 
         new_lock = not self.overlay.locked
         self.overlay.set_locked(new_lock)
+        self.hunger_overlay.set_locked(new_lock)
         if new_lock:
             self.lock_btn.config(text="🔒 ล็อกแล้ว", bg="#0f172a", fg="#38bdf8")
             self._set_status("ล็อกกรอบแล้ว (คลิกทะลุไปเกมได้ปกติ)", "#38bdf8")
@@ -1267,12 +1639,70 @@ class FarmBotHUD:
             self._minimized_for_cycle = False
         self._save_config()
 
+    def _on_auto_eat_toggle(self):
+        self.hunger_overlay.set_visible(bool(self.auto_eat_var.get()) and not self._bot_minimized)
+        if self.auto_eat_var.get():
+            self._set_status("ลากกรอบสีส้ม 'หิว' ไปวางทับตัวเลขความหิวได้เลย", "#f97316")
+        self._save_config()
+
+    def _update_inv_cal_label(self):
+        if self.inv_search_pos[0] > 0 and self.inv_slot1_pos[0] > 0:
+            self.inv_cal_lbl.config(
+                text=f"Search {self.inv_search_pos} | ช่อง 1 {self.inv_slot1_pos}",
+                fg="#4ade80",
+            )
+        else:
+            self.inv_cal_lbl.config(
+                text="(ยังไม่ตั้งจุดกระเป๋า — ใช้ค่าเริ่มต้นตามขนาดจอ FiveM)",
+                fg="#94a3b8",
+            )
+
+    def _calibrate_inventory_points(self):
+        """2-step 3s hover calibration for Wavevy Inventory Search bar & Slot 1."""
+        def _worker():
+            for sec in (3, 2, 1):
+                self._set_status(f"[1/2] เปิดกระเป๋า (T) แล้วเอาเมาส์ชี้ที่ช่อง Search... ({sec} วิ)", "#22d3ee")
+                time.sleep(1.0)
+            self.inv_search_pos = get_cursor_pos()
+            for sec in (3, 2, 1):
+                self._set_status(f"[2/2] เอาเมาส์ชี้ตรงกลางไอเทมช่องแรก (ซ้ายบน)... ({sec} วิ)", "#22d3ee")
+                time.sleep(1.0)
+            self.inv_slot1_pos = get_cursor_pos()
+            self._save_config()
+            self.root.after(0, self._update_inv_cal_label)
+            self._set_status(
+                f"บันทึกจุดกระเป๋าแล้ว! Search={self.inv_search_pos}, ช่อง 1={self.inv_slot1_pos}",
+                "#4ade80",
+            )
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _get_inv_coords(self, fivem_hwnd) -> tuple[tuple[int, int], tuple[int, int], int, int]:
+        """Return (search_pos, slot1_pos, slot_dx, use_btn_dy) for Wavevy Inventory."""
+        rect = wintypes.RECT()
+        user32.GetWindowRect(fivem_hwnd, ctypes.byref(rect))
+        fw = max(800, rect.right - rect.left)
+        fh = max(600, rect.bottom - rect.top)
+
+        if self.inv_search_pos[0] > 0 and self.inv_slot1_pos[0] > 0:
+            search_pos = self.inv_search_pos
+            slot1_pos = self.inv_slot1_pos
+        else:
+            # Default proportional positions for centered Wavevy Inventory
+            search_pos = (rect.left + int(fw * 0.655), rect.top + int(fh * 0.228))
+            slot1_pos = (rect.left + int(fw * 0.365), rect.top + int(fh * 0.325))
+
+        slot_dx = int(fh * 0.098)   # ~106px on 1080p
+        use_btn_dy = int(fh * 0.025)  # ~27px above center on 1080p
+        return search_pos, slot1_pos, slot_dx, use_btn_dy
+
     def _minimize_bot(self):
         if self._bot_minimized:
             return
         self._bot_minimized = True
         try:
             self.overlay.win.withdraw()
+            self.hunger_overlay.win.withdraw()
             self.root.overrideredirect(False)
             self.root.iconify()
         except Exception:
@@ -1300,6 +1730,8 @@ class FarmBotHUD:
             self.overlay.win.attributes("-topmost", True)
             if self.overlay.locked:
                 set_click_through(self.overlay.win, True)
+            if self.auto_eat_var.get():
+                self.hunger_overlay.set_visible(True)
         except Exception:
             pass
 
@@ -1315,6 +1747,7 @@ class FarmBotHUD:
 
     def start_bot(self):
         self.overlay.set_locked(True)
+        self.hunger_overlay.set_locked(True)
         self.lock_btn.config(text="🔓 แก้ตำแหน่ง", bg="#1e293b", fg="#fbbf24")
         self.root.update()
         time.sleep(0.06)
@@ -1354,6 +1787,262 @@ class FarmBotHUD:
         self.dot_label.config(fg="#64748b")
         self._update_timer_badge("")
         self._set_status("หยุดทำงานแล้ว (กด '🔓 แก้ตำแหน่ง' เพื่อขยับกรอบ)", "#94a3b8")
+
+    # -----------------------------------------------------------------------
+    # Smart Inventory: Auto-Eat (T) & Cow Manager (A1 Beef / Breeds / Buy)
+    # -----------------------------------------------------------------------
+    def _open_inventory_clean(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int):
+        """Close Farm menu first (if open), then press T to open WAVEVY INVENTORY."""
+        focus_window(fivem_hwnd)
+        time.sleep(0.12)
+        samples_now = [sample_button_color(x, y) for (x, y) in centers]
+        if not is_farm_menu_closed(centers, samples_now, box_h):
+            send_scan_key(SCAN_ESC)
+            time.sleep(0.55)
+        send_scan_key(SCAN_T)
+        time.sleep(0.85)
+
+    def _close_inventory_and_reopen_farm(self, fivem_hwnd, reopen_farm: bool = True):
+        """Close WAVEVY INVENTORY (ESC), then optionally reopen Farm menu (H)."""
+        send_scan_key(SCAN_ESC)
+        time.sleep(0.50)
+        if reopen_farm:
+            press_h_and_restore(target_hwnd=fivem_hwnd)
+            time.sleep(0.95)
+
+    def _auto_eat_food(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int, reopen_farm: bool = True) -> bool:
+        """
+        Close Farm menu -> open Inventory (T) -> search food in priority order:
+        1) ข้าวหน้าปลาซาบะ  2) ข้าวหน้าเนื้อทะเล
+        Right-click Slot 1 -> click 'ใช้' -> close Inventory -> reopen Farm menu.
+        """
+        prev_hwnd = user32.GetForegroundWindow()
+        prev_pos = get_cursor_pos()
+        prev_title = get_window_title(prev_hwnd).lower()
+        was_in_fivem = "fivem" in prev_title
+
+        search_pos, slot1_pos, _slot_dx, use_btn_dy = self._get_inv_coords(fivem_hwnd)
+        self._set_status("ตัวละครหิว! กำลังเปิดกระเป๋ากินข้าว...", "#f97316")
+
+        self._open_inventory_clean(fivem_hwnd, centers, box_h)
+
+        ate = False
+        food_priority = [
+            ("ปลาซาบะ", "ข้าวหน้าปลาซาบะ", ("ซาบะ", "ปลา", "ข้าว")),
+            ("เนื้อทะเล", "ข้าวหน้าเนื้อทะเล", ("ทะเล", "เนื้อ", "ข้าว")),
+        ]
+        for query, label, keywords in food_priority:
+            if self.stop_event.is_set():
+                break
+            paste_text_at(search_pos[0], search_pos[1], query)
+            time.sleep(0.35)
+            txt = read_text_from_screen(slot1_pos[0] - 58, slot1_pos[1] - 72, 118, 145)
+            cnt = parse_stack_count(txt)
+            has_kw = any(k in txt for k in keywords)
+            if (cnt is not None and cnt >= 1) or has_kw:
+                right_click_at(slot1_pos[0], slot1_pos[1])
+                time.sleep(0.28)
+                click_at(slot1_pos[0], slot1_pos[1] - use_btn_dy, rest_pos=None)
+                time.sleep(1.4)
+                ate = True
+                self.last_eat_ts = time.time()
+                self._set_status(f"กิน {label} เรียบร้อยแล้ว!", "#4ade80")
+                break
+
+        self._close_inventory_and_reopen_farm(fivem_hwnd, reopen_farm=reopen_farm)
+
+        if not ate:
+            self.last_eat_ts = time.time()
+            self._set_status("ไม่พบข้าวหน้าปลาซาบะหรือข้าวหน้าเนื้อทะเลในกระเป๋า", "#fbbf24")
+
+        if not was_in_fivem:
+            user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+            if prev_hwnd and prev_hwnd != fivem_hwnd and "moowave" not in prev_title:
+                focus_window(prev_hwnd)
+        return ate
+
+    def _check_hunger_and_eat(
+        self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int, force: bool = False
+    ) -> bool:
+        """Read hunger HUD number via OCR; if <= threshold, open inventory and eat."""
+        if not self.auto_eat_var.get():
+            return False
+        now = time.time()
+        if not force and (now - self.last_hunger_check_ts) < 25.0:
+            return False
+        if (now - self.last_eat_ts) < 25.0:
+            return False
+
+        self.last_hunger_check_ts = now
+        rx, ry, rw, rh = self.hunger_overlay.get_scan_rect()
+        txt = read_text_from_screen(rx, ry, rw, rh)
+        val = parse_hunger_value(txt)
+        if val is not None:
+            self.root.after(0, lambda v=val: self.hunger_overlay.set_value(v))
+            thresh = int(self.hunger_thresh_var.get())
+            if val <= thresh:
+                return self._auto_eat_food(fivem_hwnd, centers, box_h, reopen_farm=True)
+        return False
+
+    def _scan_inventory_cows(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int) -> tuple[int, dict[str, int]]:
+        """
+        Close Farm menu -> open Inventory (T) -> read A1 Beef count & other Cow breeds ->
+        close Inventory -> reopen Farm menu.
+        Returns (a1_beef_count, {breed_name: count}).
+        """
+        search_pos, slot1_pos, slot_dx, _use_btn_dy = self._get_inv_coords(fivem_hwnd)
+        self._set_status("กำลังเปิดกระเป๋าเช็กจำนวน A1 Beef และวัวสายพันธุ์อื่น...", "#22d3ee")
+
+        self._open_inventory_clean(fivem_hwnd, centers, box_h)
+
+        # 1) Check A1 Beef
+        a1_count = 0
+        paste_text_at(search_pos[0], search_pos[1], "A1 Beef")
+        time.sleep(0.35)
+        a1_txt = read_text_from_screen(slot1_pos[0] - 58, slot1_pos[1] - 72, 118, 145)
+        if "a1" in a1_txt.lower() or "beef" in a1_txt.lower():
+            parsed = parse_stack_count(a1_txt)
+            if parsed is not None:
+                a1_count = parsed
+
+        # 2) Check other Cow breeds (Cow Angus, Cow Brahman, etc.)
+        other_cows: dict[str, int] = {}
+        paste_text_at(search_pos[0], search_pos[1], "Cow")
+        time.sleep(0.35)
+        for i in range(4):
+            if self.stop_event.is_set():
+                break
+            cx = slot1_pos[0] + i * slot_dx
+            cy = slot1_pos[1]
+            txt = read_text_from_screen(cx - 56, cy - 72, 114, 145)
+            if not txt:
+                break
+            m_breed = re.search(r"cow\s+([A-Za-z]+)", txt, re.IGNORECASE)
+            cnt = parse_stack_count(txt)
+            if m_breed and cnt is not None and cnt > 0:
+                breed = m_breed.group(1).strip().capitalize()
+                other_cows[breed] = cnt
+
+        self._close_inventory_and_reopen_farm(fivem_hwnd, reopen_farm=True)
+        return a1_count, other_cows
+
+    def _select_breed_and_place(self, fivem_hwnd, target_breed: str, count_to_place: int) -> int:
+        """Cycle '>' in Wavevy Farm selector until target_breed is shown, then click Buy/Place."""
+        if count_to_place <= 0:
+            return 0
+        ctrl = self.overlay.get_farm_controls()
+        focus_window(fivem_hwnd)
+        time.sleep(0.1)
+
+        matched = False
+        for _ in range(8):
+            if self.stop_event.is_set():
+                return 0
+            b_txt = read_text_from_screen(*ctrl["breed_rect"])
+            if target_breed.lower() in b_txt.lower():
+                matched = True
+                break
+            click_at(ctrl["next_btn"][0], ctrl["next_btn"][1], rest_pos=None)
+            time.sleep(0.35)
+
+        if not matched:
+            self._set_status(f"หาสายพันธุ์ '{target_breed}' ในเมนูฟาร์มไม่เจอ", "#fbbf24")
+            return 0
+
+        placed = 0
+        for _ in range(count_to_place):
+            if self.stop_event.is_set():
+                break
+            click_at(ctrl["buy_btn"][0], ctrl["buy_btn"][1], rest_pos=None)
+            placed += 1
+            time.sleep(0.55)
+        return placed
+
+    def _manage_cows_if_needed(
+        self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int, force: bool = False
+    ) -> bool:
+        """
+        Check 'สัตว์ X/5'. If empty slots exist, inspect inventory and apply rules:
+        1) Any other breed > 5 -> raise that breed first.
+        2) Else if A1 Beef < 10 -> buy/raise Charolais.
+        3) Else (A1 Beef >= 10):
+           - If total other cows >= 5 -> raise those other breeds.
+           - If total other cows < 5 -> do not buy/raise; if 0 animals in farm, STOP BOT.
+        Returns True if bot was stopped or cows were placed.
+        """
+        if not self.auto_manage_cows_var.get():
+            return False
+        now = time.time()
+        if not force and (now - self.last_cow_check_ts) < 20.0:
+            return False
+        self.last_cow_check_ts = now
+
+        ctrl = self.overlay.get_farm_controls()
+        cnt_txt = read_text_from_screen(*ctrl["count_rect"])
+        parsed_cnt = parse_animal_count(cnt_txt)
+        if not parsed_cnt:
+            return False
+        cur_animals, max_animals = parsed_cnt
+        empty_slots = max_animals - cur_animals
+        if empty_slots <= 0:
+            return False
+
+        a1_count, other_cows = self._scan_inventory_cows(fivem_hwnd, centers, box_h)
+        total_other = sum(other_cows.values())
+        other_summary = ", ".join(f"{k}:{v}" for k, v in other_cows.items()) or "ไม่มี"
+        self._set_status(
+            f"เช็กกระเป๋าแล้ว: A1 Beef={a1_count}/10 | สายพันธุ์อื่น({total_other}): {other_summary}",
+            "#22d3ee",
+        )
+
+        # Rule 1: Any single other breed > 5 -> prioritize raising it first
+        over5 = [(b, c) for b, c in other_cows.items() if c > 5]
+        if over5:
+            over5.sort(key=lambda x: x[1], reverse=True)
+            breed, avail = over5[0]
+            to_place = min(empty_slots, avail)
+            self._set_status(f"วัว {breed} มี {avail} ตัว (>5) -> เลี้ยง {breed} ก่อน ({to_place} ตัว)", "#22d3ee")
+            self._select_breed_and_place(fivem_hwnd, breed, to_place)
+            self.next_timer_ts = 0.0
+            self.last_ocr_attempt = time.time() - 10.0
+            return True
+
+        # Rule 2: A1 Beef < 10 -> buy/raise Charolais
+        if a1_count < 10:
+            self._set_status(f"A1 Beef มี {a1_count}/10 -> ซื้อ/เลี้ยง Charolais เพิ่ม {empty_slots} ตัว", "#4ade80")
+            self._select_breed_and_place(fivem_hwnd, "Charolais", empty_slots)
+            self.next_timer_ts = 0.0
+            self.last_ocr_attempt = time.time() - 10.0
+            return True
+
+        # Rule 3: A1 Beef >= 10 -> raise other breeds ONLY if total >= 5
+        if total_other >= 5:
+            remaining = empty_slots
+            for breed, avail in sorted(other_cows.items(), key=lambda x: x[1], reverse=True):
+                if remaining <= 0 or self.stop_event.is_set():
+                    break
+                take = min(remaining, avail)
+                self._set_status(f"A1 Beef ครบ 10 -> สลับเลี้ยง {breed} ({take} ตัว)", "#22d3ee")
+                self._select_breed_and_place(fivem_hwnd, breed, take)
+                remaining -= take
+            self.next_timer_ts = 0.0
+            self.last_ocr_attempt = time.time() - 10.0
+            return True
+
+        # Rule 4: A1 Beef >= 10 AND total_other < 5 -> do not place; stop once farm is empty
+        if cur_animals == 0:
+            self._set_status(
+                f"A1 Beef ครบ {a1_count}/10 และวัวสายพันธุ์อื่นรวม {total_other} (<5) — หยุดบอทอัตโนมัติ!",
+                "#4ade80",
+            )
+            self.root.after(0, self.stop_bot)
+            return True
+        else:
+            self._set_status(
+                f"A1 Beef ครบ {a1_count}/10 (สายพันธุ์อื่น {total_other} <5) — รอเก็บเกี่ยวที่เหลือ {cur_animals} ตัวแล้วหยุด",
+                "#fbbf24",
+            )
+            return False
 
     def _wake_feed_and_minimize(
         self,
@@ -1413,6 +2102,20 @@ class FarmBotHUD:
 
         self.click_count += len(centers)
         self.last_click_times = [time.time()] * len(centers)
+
+        # Check hunger & auto-eat while FiveM is awake
+        if self.auto_eat_var.get():
+            self._check_hunger_and_eat(fivem_hwnd, centers, box_h, force=True)
+            if self.stop_event.is_set():
+                return
+
+        # Check empty cow slots / A1 Beef >= 10 / breed switch / auto-buy
+        if self.auto_manage_cows_var.get():
+            if self.stop_event.wait(0.8):
+                return
+            self._manage_cows_if_needed(fivem_hwnd, centers, box_h, force=True)
+            if self.stop_event.is_set() or not self.running:
+                return
 
         # Read next timer BEFORE minimizing FiveM back
         if auto_ocr:
@@ -1563,6 +2266,18 @@ class FarmBotHUD:
                 else:
                     self.closed_streak = 0
 
+                # --- 0) Smart Auto-Eat & Smart Cow Manager checks ---
+                if self.auto_eat_var.get():
+                    self._check_hunger_and_eat(target_hwnd, centers, box_h)
+                    if self.stop_event.is_set():
+                        break
+                if self.auto_manage_cows_var.get():
+                    if self._manage_cows_if_needed(target_hwnd, centers, box_h):
+                        if self.stop_event.is_set() or not self.running:
+                            break
+                        self.stop_event.wait(0.8)
+                        continue
+
                 # --- 1) Auto-OCR / Manual Timer Sweep Mode ---
                 if auto_ocr or timer_mode:
                     if auto_ocr and self.next_timer_ts <= 0:
@@ -1652,6 +2367,9 @@ class FarmBotHUD:
                     first_label = to_click[0][2]
                     first_color = to_click[0][3]
                     self._set_status(f"กดช่อง {slots_str} ({first_label}) แล้ว!", first_color)
+                    if self.auto_manage_cows_var.get() and any(lb == "เก็บเกี่ยว" for (_i, _pt, lb, _col) in to_click):
+                        if not self.stop_event.wait(1.0):
+                            self._manage_cows_if_needed(target_hwnd, centers, box_h, force=True)
 
                 self.stop_event.wait(0.45)
             except Exception as exc:
@@ -1677,6 +2395,15 @@ class FarmBotHUD:
             "auto_ocr": bool(self.auto_ocr_var.get()),
             "auto_open_h": bool(self.auto_open_h_var.get()),
             "auto_minimize": bool(self.auto_minimize_var.get()),
+            "auto_eat": bool(self.auto_eat_var.get()),
+            "hunger_thresh": int(self.hunger_thresh_var.get()),
+            "hunger_x": self.hunger_overlay.x,
+            "hunger_y": self.hunger_overlay.y,
+            "auto_manage_cows": bool(self.auto_manage_cows_var.get()),
+            "inv_search_x": self.inv_search_pos[0],
+            "inv_search_y": self.inv_search_pos[1],
+            "inv_slot1_x": self.inv_slot1_pos[0],
+            "inv_slot1_y": self.inv_slot1_pos[1],
             "timer_mode": bool(self.timer_mode_var.get()),
             "timer_min": int(self.timer_min_var.get()),
             "timer_sec": int(self.timer_sec_var.get()),
@@ -1717,6 +2444,20 @@ class FarmBotHUD:
                 self.auto_open_h_var.set(bool(data["auto_open_h"]))
             if "auto_minimize" in data:
                 self.auto_minimize_var.set(bool(data["auto_minimize"]))
+            if "auto_eat" in data:
+                self.auto_eat_var.set(bool(data["auto_eat"]))
+                self.hunger_overlay.set_visible(bool(data["auto_eat"]))
+            if "hunger_thresh" in data:
+                self.hunger_thresh_var.set(int(data["hunger_thresh"]))
+            if "hunger_x" in data and "hunger_y" in data:
+                self.hunger_overlay.set_geometry(int(data["hunger_x"]), int(data["hunger_y"]))
+            if "auto_manage_cows" in data:
+                self.auto_manage_cows_var.set(bool(data["auto_manage_cows"]))
+            if "inv_search_x" in data and "inv_search_y" in data:
+                self.inv_search_pos = (int(data["inv_search_x"]), int(data["inv_search_y"]))
+            if "inv_slot1_x" in data and "inv_slot1_y" in data:
+                self.inv_slot1_pos = (int(data["inv_slot1_x"]), int(data["inv_slot1_y"]))
+            self._update_inv_cal_label()
             if "timer_mode" in data:
                 self.timer_mode_var.set(bool(data["timer_mode"]))
             if "timer_min" in data:
