@@ -80,7 +80,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.2.8"
+APP_VERSION = "1.2.9"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -705,9 +705,10 @@ def read_hunger_arc_percent(x: int, y: int, w: int, h: int) -> int | None:
         cx = wx / wc
         cy = wy / wc
 
-        # 2) Probe 100 angular bins (3.6 deg each) around (cx, cy) for bright blue/cyan arc pixels
+        # 2) Probe 100 angular bins (3.6 deg each) around (cx, cy) strictly inside the ring track
+        # (radii 13..19 avoids outer decorative blue water-splash droplets at r>=21)
         filled = 0
-        radii = (11, 13, 15, 17, 19, 21, 23, 25)
+        radii = (13, 15, 17, 19)
         for b_idx in range(100):
             rad = math.radians(b_idx * 3.6)
             sin_r = math.sin(rad)
@@ -724,7 +725,8 @@ def read_hunger_arc_percent(x: int, y: int, w: int, h: int) -> int | None:
                 if b > 140 and r < 85 and (b - r) > 75:
                     filled += 1
                     break
-        return filled
+        # Subtract 2% to compensate for the rounded stroke end-caps of the arc
+        return max(0, filled - 2)
     finally:
         user32.ReleaseDC(0, hdc)
 
@@ -1979,26 +1981,31 @@ class FarmBotHUD:
         return False
 
     def _open_inventory_clean(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int):
-        """Close Farm menu first (if open), then press T to open WAVEVY INVENTORY."""
+        """Close Farm menu safely via H toggle (never opens GTA Map), then press T to open WAVEVY INVENTORY."""
         focus_window(fivem_hwnd)
         time.sleep(0.12)
-        samples_now = [sample_button_color(x, y) for (x, y) in centers]
-        if not is_farm_menu_closed(centers, samples_now, box_h):
-            send_scan_key(SCAN_ESC)
-            time.sleep(0.55)
-        send_scan_key(SCAN_T)
-        time.sleep(0.85)
+        if not self._is_inventory_open(fivem_hwnd):
+            # Confirm Farm UI is actually open before toggling H closed
+            _sh, parsed_farm = self._detect_farm_panel_state()
+            if parsed_farm is not None:
+                send_scan_key(SCAN_H)
+                time.sleep(0.55)
+            send_scan_key(SCAN_T)
+            time.sleep(0.85)
 
     def _close_inventory_and_reopen_farm(self, fivem_hwnd, reopen_farm: bool = True):
-        """Close WAVEVY INVENTORY (ESC, retry if still open), then optionally reopen Farm menu (H)."""
-        send_scan_key(SCAN_ESC)
-        time.sleep(0.50)
+        """Close WAVEVY INVENTORY ONLY if it is confirmed open (prevents ESC opening GTA Map), then reopen Farm (H)."""
         if self._is_inventory_open(fivem_hwnd):
             send_scan_key(SCAN_ESC)
-            time.sleep(0.50)
+            time.sleep(0.55)
+        if self._is_inventory_open(fivem_hwnd):
+            send_scan_key(SCAN_ESC)
+            time.sleep(0.55)
         if reopen_farm:
-            press_h_and_restore(target_hwnd=fivem_hwnd)
-            time.sleep(1.10)
+            _sh, parsed_farm = self._detect_farm_panel_state()
+            if parsed_farm is None:
+                press_h_and_restore(target_hwnd=fivem_hwnd)
+                time.sleep(1.10)
 
     def _auto_eat_food(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int, reopen_farm: bool = True) -> bool:
         """
