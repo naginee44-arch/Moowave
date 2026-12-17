@@ -82,7 +82,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.3.5"
+APP_VERSION = "1.3.6"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -2050,14 +2050,21 @@ class FarmBotHUD:
         """Close Farm menu safely via H toggle (never opens GTA Map), then press T to open WAVEVY INVENTORY."""
         focus_window(fivem_hwnd)
         time.sleep(0.12)
+        if self._is_inventory_open(fivem_hwnd):
+            return
+        _sh, parsed_farm = self._detect_farm_panel_state()
+        samples_now = [sample_button_color(x, y) for (x, y) in centers]
+        if parsed_farm is not None or not is_farm_menu_closed(centers, samples_now, box_h):
+            send_scan_key(SCAN_H)
+            time.sleep(0.55)
+        send_scan_key(SCAN_T)
+        time.sleep(0.90)
+        # Retry once if Farm menu was still blocking T
         if not self._is_inventory_open(fivem_hwnd):
-            # Confirm Farm UI is actually open before toggling H closed
-            _sh, parsed_farm = self._detect_farm_panel_state()
-            if parsed_farm is not None:
-                send_scan_key(SCAN_H)
-                time.sleep(0.55)
+            send_scan_key(SCAN_H)
+            time.sleep(0.55)
             send_scan_key(SCAN_T)
-            time.sleep(0.85)
+            time.sleep(0.90)
 
     def _close_inventory_and_reopen_farm(self, fivem_hwnd, reopen_farm: bool = True):
         """Close WAVEVY INVENTORY ONLY if it is confirmed open (prevents ESC opening GTA Map), then reopen Farm (H)."""
@@ -2107,7 +2114,7 @@ class FarmBotHUD:
                 found_item = (cnt is not None and cnt >= 1) or any(k in txt for k in keywords)
             if found_item:
                 right_click_at(slot1_pos[0], slot1_pos[1])
-                time.sleep(0.35)
+                time.sleep(0.40)
                 click_at(slot1_pos[0], slot1_pos[1] - use_btn_dy, rest_pos=None)
                 time.sleep(1.5)
                 ate = True
@@ -2115,6 +2122,10 @@ class FarmBotHUD:
                 self._set_status(f"กิน {label} เรียบร้อยแล้ว!", "#4ade80")
                 break
 
+        # Clear search bar before closing inventory
+        if self._is_inventory_open(fivem_hwnd):
+            paste_text_at(search_pos[0], search_pos[1], "")
+            time.sleep(0.15)
         self._close_inventory_and_reopen_farm(fivem_hwnd, reopen_farm=reopen_farm)
 
         if not ate:
@@ -2570,7 +2581,8 @@ class FarmBotHUD:
                     return
             if timers:
                 chosen = pick_smart_timer_seconds(timers)
-                self.next_timer_ts = capture_ts + chosen
+                lead = 2 if (auto_minimize and chosen > 10) else 0
+                self.next_timer_ts = capture_ts + max(3, chosen - lead)
                 self.last_ocr_sync_ts = time.time()
                 remain_now = max(1, int(self.next_timer_ts - time.time()))
                 mm, ss = divmod(remain_now, 60)
@@ -2756,7 +2768,7 @@ class FarmBotHUD:
                 if auto_ocr or timer_mode:
                     if auto_ocr and self.next_timer_ts <= 0:
                         self._update_timer_badge("⏱ อ่านจอ...")
-                        if not self.ocr_in_progress and (now - self.last_ocr_attempt) >= 12.0:
+                        if not self.ocr_in_progress and (now - self.last_ocr_attempt) >= 4.0:
                             self._trigger_ocr_async()
                     elif self.next_timer_ts > 0:
                         remain = self.next_timer_ts - now
