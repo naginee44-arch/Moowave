@@ -82,7 +82,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.3.9"
+APP_VERSION = "1.3.10"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -2065,25 +2065,40 @@ class FarmBotHUD:
             return True
         return False
 
-    def _open_inventory_clean(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int):
-        """Close Farm menu safely via H toggle (never opens GTA Map), then press T to open WAVEVY INVENTORY."""
-        focus_window(fivem_hwnd)
-        time.sleep(0.12)
+    def _open_inventory_clean(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int) -> bool:
+        """
+        Focus FiveM with a wake-up click, close Farm menu safely via H toggle (never opens GTA Map),
+        then press T to open WAVEVY INVENTORY. Returns True ONLY if inventory is confirmed open.
+        """
+        restore_window(fivem_hwnd)
+        time.sleep(0.25)
         if self._is_inventory_open(fivem_hwnd):
-            return
+            return True
+
+        # Wake FiveM input focus with a harmless click inside the game window
+        if centers:
+            click_at(centers[0][0], max(40, centers[0][1] - 75), rest_pos=None)
+            time.sleep(0.20)
+
         _sh, parsed_farm = self._detect_farm_panel_state()
         samples_now = [sample_button_color(x, y) for (x, y) in centers]
         if parsed_farm is not None or not is_farm_menu_closed(centers, samples_now, box_h):
-            send_scan_key(SCAN_H)
-            time.sleep(0.55)
-        send_scan_key(SCAN_T)
-        time.sleep(0.90)
-        # Retry once if Farm menu was still blocking T
-        if not self._is_inventory_open(fivem_hwnd):
-            send_scan_key(SCAN_H)
-            time.sleep(0.55)
-            send_scan_key(SCAN_T)
-            time.sleep(0.90)
+            send_scan_key(SCAN_H, hold=0.10)
+            time.sleep(0.60)
+        send_scan_key(SCAN_T, hold=0.10)
+        time.sleep(0.95)
+        if self._is_inventory_open(fivem_hwnd):
+            return True
+
+        # Retry once (in case Farm menu needed H again or T was swallowed)
+        if centers:
+            click_at(centers[0][0], max(40, centers[0][1] - 75), rest_pos=None)
+            time.sleep(0.15)
+        send_scan_key(SCAN_H, hold=0.10)
+        time.sleep(0.60)
+        send_scan_key(SCAN_T, hold=0.10)
+        time.sleep(0.95)
+        return self._is_inventory_open(fivem_hwnd)
 
     def _close_inventory_and_reopen_farm(self, fivem_hwnd, reopen_farm: bool = True):
         """Close WAVEVY INVENTORY ONLY if it is confirmed open (prevents ESC opening GTA Map), then reopen Farm (H)."""
@@ -2113,10 +2128,17 @@ class FarmBotHUD:
         search_pos, slot1_pos, _slot_dx, use_btn_dy = self._get_inv_coords(fivem_hwnd)
         self._set_status("ตัวละครหิว! กำลังเปิดกระเป๋ากินข้าว...", "#f97316")
 
-        self._open_inventory_clean(fivem_hwnd, centers, box_h)
+        if not self._open_inventory_clean(fivem_hwnd, centers, box_h):
+            self._set_status("เปิดกระเป๋า (T) ไม่ติด — ยกเลิกการกินข้าว (ตรวจสอบปุ่ม T / รัน Admin)", "#f87171")
+            if not was_in_fivem:
+                user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+                if prev_hwnd and prev_hwnd != fivem_hwnd and "moowave" not in prev_title:
+                    focus_window(prev_hwnd)
+            return False
 
         ate = False
         food_priority = [
+            ("ข้าวยำ", "ข้าวยำ", ("ยำ", "ข้าว")),
             ("ปลาซาบะ", "ข้าวหน้าปลาซาบะ", ("ซาบะ", "ปลา", "ข้าว")),
             ("เนื้อทะเล", "ข้าวหน้าเนื้อทะเล", ("ทะเล", "เนื้อ", "ข้าว")),
         ]
@@ -2149,7 +2171,7 @@ class FarmBotHUD:
 
         if not ate:
             self.last_eat_ts = time.time()
-            self._set_status("ไม่พบข้าวหน้าปลาซาบะหรือข้าวหน้าเนื้อทะเลในกระเป๋า", "#fbbf24")
+            self._set_status("ไม่พบข้าวยำ / ข้าวหน้าปลาซาบะ / ข้าวหน้าเนื้อทะเลในกระเป๋า", "#fbbf24")
 
         if not was_in_fivem:
             user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
@@ -2218,7 +2240,9 @@ class FarmBotHUD:
         search_pos, slot1_pos, slot_dx, _use_btn_dy = self._get_inv_coords(fivem_hwnd)
         self._set_status("กำลังเปิดกระเป๋าเช็ก A1 Beef, Pet Food และวัวสายพันธุ์อื่น...", "#22d3ee")
 
-        self._open_inventory_clean(fivem_hwnd, centers, box_h)
+        if not self._open_inventory_clean(fivem_hwnd, centers, box_h):
+            self._set_status("เปิดกระเป๋า (T) ไม่ติดสำหรับเช็กวัว", "#f87171")
+            return 0, {}, None
 
         # 1) Check A1 Beef
         a1_count = 0
