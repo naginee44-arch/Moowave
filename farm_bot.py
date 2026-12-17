@@ -73,7 +73,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.2.5"
+APP_VERSION = "1.2.6"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -659,12 +659,12 @@ def read_hunger_arc_percent(x: int, y: int, w: int, h: int) -> int | None:
         return None
     hdc = user32.GetDC(0)
     try:
-        # 1) Locate white food icon centroid in upper 75% of the box (excludes bottom number pill)
+        # 1) Locate white food icon centroid in upper 62% of the box (excludes bottom number pill)
         wx = 0.0
         wy = 0.0
         wc = 0
         x0, x1 = int(x + 4), int(x + w - 4)
-        y0, y1 = int(y + 4), int(y + int(h * 0.76))
+        y0, y1 = int(y + 4), int(y + int(h * 0.62))
         for py in range(y0, y1, 2):
             for px in range(x0, x1, 2):
                 cref = gdi32.GetPixel(hdc, px, py)
@@ -682,9 +682,9 @@ def read_hunger_arc_percent(x: int, y: int, w: int, h: int) -> int | None:
         cx = wx / wc
         cy = wy / wc
 
-        # 2) Probe 100 angular bins (3.6 deg each) around (cx, cy) for bright blue arc pixels
+        # 2) Probe 100 angular bins (3.6 deg each) around (cx, cy) for bright blue/cyan arc pixels
         filled = 0
-        radii = (11, 13, 15, 17, 19, 21, 23)
+        radii = (11, 13, 15, 17, 19, 21, 23, 25)
         for b_idx in range(100):
             rad = math.radians(b_idx * 3.6)
             sin_r = math.sin(rad)
@@ -698,12 +698,36 @@ def read_hunger_arc_percent(x: int, y: int, w: int, h: int) -> int | None:
                 r = cref & 0xFF
                 g = (cref >> 8) & 0xFF
                 b = (cref >> 16) & 0xFF
-                if b > 165 and r < 70 and (b - g) > 30:
+                if b > 140 and r < 85 and (b - r) > 75:
                     filled += 1
                     break
         return filled
     finally:
         user32.ReleaseDC(0, hdc)
+
+
+def has_item_in_slot(cx: int, cy: int) -> bool:
+    """
+    Fast pixel check (~1ms) to verify whether an inventory slot at (cx, cy)
+    contains a visible item icon (instead of empty dark navy background).
+    Works without requiring Thai OCR language packs.
+    """
+    hdc = user32.GetDC(0)
+    bright_hits = 0
+    try:
+        for dy in (-18, -9, 0, 9, 18):
+            for dx in (-18, -9, 0, 9, 18):
+                cref = gdi32.GetPixel(hdc, int(cx + dx), int(cy + dy))
+                if cref == -1 or cref == 0xFFFFFFFF:
+                    continue
+                r = cref & 0xFF
+                g = (cref >> 8) & 0xFF
+                b = (cref >> 16) & 0xFF
+                if ((r + g + b) / 3.0) > 65 or (max(r, g, b) - min(r, g, b)) > 45:
+                    bright_hits += 1
+    finally:
+        user32.ReleaseDC(0, hdc)
+    return bright_hits >= 3
 
 
 def read_timers_from_screen(x: int, y: int, w: int, h: int) -> list[int]:
@@ -1957,15 +1981,18 @@ class FarmBotHUD:
             if self.stop_event.is_set():
                 break
             paste_text_at(search_pos[0], search_pos[1], query)
-            time.sleep(0.35)
-            txt = read_text_from_screen(slot1_pos[0] - 58, slot1_pos[1] - 72, 118, 145)
-            cnt = parse_stack_count(txt)
-            has_kw = any(k in txt for k in keywords)
-            if (cnt is not None and cnt >= 1) or has_kw:
+            time.sleep(0.45)
+            # Check icon pixels first (fast, no Thai OCR pack needed); fallback to OCR
+            found_item = has_item_in_slot(slot1_pos[0], slot1_pos[1])
+            if not found_item:
+                txt = read_text_from_screen(slot1_pos[0] - 58, slot1_pos[1] - 72, 118, 145)
+                cnt = parse_stack_count(txt)
+                found_item = (cnt is not None and cnt >= 1) or any(k in txt for k in keywords)
+            if found_item:
                 right_click_at(slot1_pos[0], slot1_pos[1])
-                time.sleep(0.28)
+                time.sleep(0.35)
                 click_at(slot1_pos[0], slot1_pos[1] - use_btn_dy, rest_pos=None)
-                time.sleep(1.4)
+                time.sleep(1.5)
                 ate = True
                 self.last_eat_ts = time.time()
                 self._set_status(f"กิน {label} เรียบร้อยแล้ว!", "#4ade80")
