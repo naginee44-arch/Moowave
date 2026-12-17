@@ -72,7 +72,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.2.2"
+APP_VERSION = "1.2.3"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -540,12 +540,13 @@ def is_farm_menu_closed(
         return True
 
     # 2) Check the dark panel footer bar right below the button row (~box_h*0.75 below center)
-    # When the Farm menu is open, this bar is always very dark navy (brightness < 45).
+    # When the Farm menu is open, this bar is always very dark navy (brightness < 45, blue-tinted, never green grass/brown).
     below_y_offset = int(box_h * 0.75) + 4
     not_dark_footer = 0
     for cx, cy in centers:
         r, g, b = sample_button_color(cx, cy + below_y_offset)
-        if ((r + g + b) / 3.0) > 55:
+        bright = (r + g + b) / 3.0
+        if bright > 50 or g > b + 6 or r > b + 10:
             not_dark_footer += 1
     if len(centers) >= 3 and not_dark_footer >= len(centers) - 1:
         return True
@@ -1095,6 +1096,7 @@ class FarmBotHUD:
         self.last_cow_check_ts = 0.0
         self.last_inv_guard_ts = 0.0
         self.last_ocr_sync_ts = 0.0
+        self._startup_menu_checked = False
         self.inv_search_pos: tuple[int, int] = (0, 0)
         self.inv_slot1_pos: tuple[int, int] = (0, 0)
 
@@ -1770,6 +1772,7 @@ class FarmBotHUD:
         self.next_timer_ts = 0.0
         self.last_ocr_attempt = 0.0
         self._minimized_for_cycle = False
+        self._startup_menu_checked = False
 
         if self.timer_mode_var.get():
             period = max(5, int(self.timer_min_var.get()) * 60 + int(self.timer_sec_var.get()))
@@ -2327,6 +2330,21 @@ class FarmBotHUD:
                 if self._close_stuck_inventory_if_open(target_hwnd):
                     self.stop_event.wait(0.5)
                     continue
+
+                # On first start, verify Farm UI is actually open via 'สัตว์ X/5'; if not, press H immediately
+                if not self._startup_menu_checked:
+                    self._startup_menu_checked = True
+                    if self.auto_open_h_var.get():
+                        _sh, parsed_start = self._detect_farm_panel_state()
+                        if parsed_start is None:
+                            self.last_h_press_ts = now
+                            self._set_status("เริ่มบอทแต่ยังไม่พบหน้าต่างเลี้ยงสัตว์ -> กด H เปิดเมนูให้แล้ว!", "#4ade80")
+                            press_h_and_restore(target_hwnd=target_hwnd)
+                            if self.auto_ocr_var.get():
+                                self.next_timer_ts = 0.0
+                                self.last_ocr_attempt = time.time() - 10.0
+                            self.stop_event.wait(1.2)
+                            continue
 
                 samples = [sample_button_color(x, y) for (x, y) in centers]
 
