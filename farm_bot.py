@@ -82,7 +82,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.3.8"
+APP_VERSION = "1.3.9"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -705,6 +705,25 @@ def read_hunger_arc_percent(x: int, y: int, w: int, h: int) -> int | None:
             return None
         cx = wx / wc
         cy = wy / wc
+
+        # Verify dark circular HUD interior around the food icon (prevents reading white browser/desktop as 0%)
+        dark_ring = 0
+        total_ring = 0
+        for deg in range(0, 360, 30):
+            rad = math.radians(deg)
+            px = int(round(cx + 10 * math.sin(rad)))
+            py = int(round(cy - 10 * math.cos(rad)))
+            cref = gdi32.GetPixel(hdc, px, py)
+            if cref == -1 or cref == 0xFFFFFFFF:
+                continue
+            r = cref & 0xFF
+            g = (cref >> 8) & 0xFF
+            b = (cref >> 16) & 0xFF
+            total_ring += 1
+            if ((r + g + b) / 3.0) < 60:
+                dark_ring += 1
+        if total_ring < 6 or (dark_ring / total_ring) < 0.55:
+            return None
 
         # 2) Probe 100 angular bins (3.6 deg each) around (cx, cy) strictly inside the ring track
         # (radii 13..19 avoids outer decorative blue water-splash droplets at r>=21)
@@ -2164,11 +2183,26 @@ class FarmBotHUD:
             return False
 
         self.last_hunger_check_ts = now
+        if is_window_minimized(fivem_hwnd):
+            return False
         rx, ry, rw, rh = self.hunger_overlay.get_scan_rect()
+        # Ensure FiveM is actually visible at the hunger HUD spot (not covered by another window)
+        hud_hwnd = get_root_window_at(rx + rw // 2, ry + rh // 2)
+        if "fivem" not in get_window_title(hud_hwnd).lower():
+            return False
         val = read_hunger_arc_percent(rx, ry, rw, rh)
         if val is not None:
-            self.root.after(0, lambda v=val: self.hunger_overlay.set_value(v))
             thresh = int(self.hunger_thresh_var.get())
+            if val <= thresh:
+                # Double-check after 0.4s so a transient/unrendered frame never triggers a false 0%
+                time.sleep(0.4)
+                val2 = read_hunger_arc_percent(rx, ry, rw, rh)
+                if val2 is None or val2 > thresh:
+                    if val2 is not None:
+                        self.root.after(0, lambda v=val2: self.hunger_overlay.set_value(v))
+                    return False
+                val = val2
+            self.root.after(0, lambda v=val: self.hunger_overlay.set_value(v))
             if val <= thresh:
                 return self._auto_eat_food(fivem_hwnd, centers, box_h, reopen_farm=True)
         return False
