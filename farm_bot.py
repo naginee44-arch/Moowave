@@ -80,7 +80,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.2.9"
+APP_VERSION = "1.3.0"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -1260,7 +1260,7 @@ class FarmBotHUD:
 
         title = tk.Label(
             bar,
-            text="MooWave",
+            text=f"MooWave v{APP_VERSION}",
             font=("Segoe UI", 10, "bold"),
             bg=bg,
             fg="#38bdf8",
