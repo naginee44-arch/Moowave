@@ -72,7 +72,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -1091,6 +1091,8 @@ class FarmBotHUD:
         self.last_hunger_check_ts = 0.0
         self.last_eat_ts = 0.0
         self.last_cow_check_ts = 0.0
+        self.last_inv_guard_ts = 0.0
+        self.last_ocr_sync_ts = 0.0
         self.inv_search_pos: tuple[int, int] = (0, 0)
         self.inv_slot1_pos: tuple[int, int] = (0, 0)
 
@@ -1608,7 +1610,7 @@ class FarmBotHUD:
             self._update_timer_badge("")
         self._save_config()
 
-    def _trigger_ocr_async(self):
+    def _trigger_ocr_async(self, silent: bool = False):
         if self.ocr_in_progress:
             return
         self.ocr_in_progress = True
@@ -1623,10 +1625,12 @@ class FarmBotHUD:
                     # Otherwise feed the earliest cow (min+2s) and re-read after.
                     chosen = (max(timers) + 2) if (max(timers) - min(timers) <= 20) else (min(timers) + 2)
                     self.next_timer_ts = time.time() + chosen
+                    self.last_ocr_sync_ts = time.time()
                     mm, ss = divmod(chosen, 60)
                     found_str = ", ".join(f"{t // 60}:{t % 60:02d}" for t in timers[:5])
-                    self._set_status(f"อ่านเวลาจากจอได้ ({found_str}) -> กดใน {mm:02d}:{ss:02d}", "#38bdf8")
-                else:
+                    prefix = "ซิงค์เวลาจากจอ" if silent else "อ่านเวลาจากจอได้"
+                    self._set_status(f"{prefix} ({found_str}) -> กดใน {mm:02d}:{ss:02d}", "#38bdf8")
+                elif not silent:
                     self._set_status("ยังไม่พบตัวเลขเวลา 'หิวใน' บนจอ (จะลองอ่านใหม่อัตโนมัติ)", "#fbbf24")
             finally:
                 self.ocr_in_progress = False
@@ -1791,6 +1795,39 @@ class FarmBotHUD:
     # -----------------------------------------------------------------------
     # Smart Inventory: Auto-Eat (T) & Cow Manager (A1 Beef / Breeds / Buy)
     # -----------------------------------------------------------------------
+    def _is_inventory_open(self, fivem_hwnd) -> bool:
+        """Check whether WAVEVY INVENTORY is currently open on screen via OCR of its top tab bar."""
+        search_pos, _slot1_pos, _slot_dx, _use_btn_dy = self._get_inv_coords(fivem_hwnd)
+        # Top category bar spans left of Search... ('ALL DRUG FASHION WEAPON FIGHTING FOOD KEY Search')
+        rx = max(0, search_pos[0] - 540)
+        ry = max(0, search_pos[1] - 24)
+        txt = read_text_from_screen(rx, ry, 620, 48).lower()
+        if not txt:
+            return False
+        hits = sum(1 for kw in ("drug", "fashion", "weapon", "fighting", "food", "search") if kw in txt)
+        return hits >= 2
+
+    def _close_stuck_inventory_if_open(self, fivem_hwnd, force: bool = False) -> bool:
+        """If WAVEVY INVENTORY is left open, press ESC to close it and press H to reopen Farm menu."""
+        now = time.time()
+        if not force and (now - self.last_inv_guard_ts) < 15.0:
+            return False
+        self.last_inv_guard_ts = now
+        if self._is_inventory_open(fivem_hwnd):
+            self._set_status("พบกระเป๋าเปิดค้างอยู่ -> ปิดกระเป๋า (ESC) แล้วเปิดเมนู H ให้แล้ว!", "#fbbf24")
+            focus_window(fivem_hwnd)
+            time.sleep(0.1)
+            send_scan_key(SCAN_ESC)
+            time.sleep(0.55)
+            if self.auto_open_h_var.get():
+                press_h_and_restore(target_hwnd=fivem_hwnd)
+                time.sleep(1.0)
+            if self.auto_ocr_var.get():
+                self.next_timer_ts = 0.0
+                self.last_ocr_attempt = time.time() - 10.0
+            return True
+        return False
+
     def _open_inventory_clean(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int):
         """Close Farm menu first (if open), then press T to open WAVEVY INVENTORY."""
         focus_window(fivem_hwnd)
@@ -2078,6 +2115,11 @@ class FarmBotHUD:
         if self.stop_event.wait(wait_sec):
             return
 
+        # If inventory was left open when waking up, close it first
+        if self._close_stuck_inventory_if_open(fivem_hwnd, force=True):
+            if self.stop_event.wait(0.4):
+                return
+
         # If Farm menu is closed and auto_open_h is enabled, open it first
         if self.auto_open_h_var.get():
             samples_now = [sample_button_color(x, y) for (x, y) in centers]
@@ -2136,6 +2178,7 @@ class FarmBotHUD:
             if timers:
                 chosen = (max(timers) + 2) if (max(timers) - min(timers) <= 20) else (min(timers) + 2)
                 self.next_timer_ts = time.time() + chosen
+                self.last_ocr_sync_ts = time.time()
                 mm, ss = divmod(chosen, 60)
                 found_str = ", ".join(f"{t // 60}:{t % 60:02d}" for t in timers[:5])
                 self._set_status(f"อ่านเวลารอบใหม่ได้ ({found_str}) -> พับจอ รออีก {mm:02d}:{ss:02d}", "#4ade80")
@@ -2238,6 +2281,10 @@ class FarmBotHUD:
                     continue
 
                 # Sample buttons first so we can check if the Farm menu is open or closed
+                if self._close_stuck_inventory_if_open(target_hwnd):
+                    self.stop_event.wait(0.5)
+                    continue
+
                 samples = [sample_button_color(x, y) for (x, y) in centers]
 
                 if is_farm_menu_closed(centers, samples, box_h):
@@ -2313,6 +2360,14 @@ class FarmBotHUD:
                         else:
                             mm, ss = divmod(int(remain), 60)
                             self._update_timer_badge(f"⏱ {mm:02d}:{ss:02d}")
+                            # Periodically re-sync OCR timer every 60s while FiveM is visible
+                            if (
+                                auto_ocr
+                                and remain > 20
+                                and not self.ocr_in_progress
+                                and (now - self.last_ocr_sync_ts) >= 60.0
+                            ):
+                                self._trigger_ocr_async(silent=True)
                 else:
                     self._update_timer_badge("")
 
