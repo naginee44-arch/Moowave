@@ -54,8 +54,15 @@ WS_EX_LAYERED = 0x00080000
 WS_EX_TRANSPARENT = 0x00000020
 WS_EX_NOACTIVATE = 0x08000000
 GA_ROOT = 2
+SW_SHOW = 5
 SW_MINIMIZE = 6
 SW_RESTORE = 9
+HWND_TOPMOST = -1
+HWND_NOTOPMOST = -2
+SWP_NOMOVE = 0x0002
+SWP_NOSIZE = 0x0001
+SWP_SHOWWINDOW = 0x0040
+VK_MENU = 0x12
 
 INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
@@ -73,7 +80,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.2.7"
+APP_VERSION = "1.2.8"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -165,23 +172,30 @@ def get_root_window_at(x: int, y: int):
 
 
 def find_fivem_window() -> int:
-    """Find the top-level FiveM window HWND even when minimized or covered."""
-    found: list[int] = []
+    """Find the top-level FiveM game window HWND even when minimized or covered."""
+    exact: list[int] = []
+    fallback: list[int] = []
     EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
     def _cb(hwnd, _lparam):
         if user32.IsWindowVisible(hwnd):
             title = get_window_title(hwnd).lower()
-            if "fivem" in title and "moowave" not in title:
-                found.append(hwnd)
+            if "moowave" in title:
+                return True
+            if "fivem" in title and ("cfx.re" in title or "fivem®" in title):
+                exact.append(hwnd)
                 return False
+            if "fivem" in title:
+                fallback.append(hwnd)
         return True
 
     try:
         user32.EnumWindows(EnumWindowsProc(_cb), 0)
     except Exception:
         pass
-    return found[0] if found else 0
+    if exact:
+        return exact[0]
+    return fallback[0] if fallback else 0
 
 
 def is_window_minimized(hwnd) -> bool:
@@ -203,13 +217,22 @@ def minimize_window(hwnd):
 
 
 def restore_window(hwnd):
+    """Reliably un-minimize and bring hwnd to the very front (bypasses Windows foreground lock)."""
     if not hwnd:
         return
     try:
         if user32.IsIconic(hwnd):
             user32.ShowWindow(hwnd, SW_RESTORE)
             time.sleep(0.25)
+        else:
+            user32.ShowWindow(hwnd, SW_SHOW)
+        # Brief Alt tap grants foreground permission when MooWave itself is minimized
+        send_vk_key(VK_MENU, hold=0.02)
         focus_window(hwnd)
+        user32.BringWindowToTop(hwnd)
+        user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
+        user32.SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
+        user32.SetForegroundWindow(hwnd)
     except Exception:
         pass
 
@@ -1198,6 +1221,7 @@ class FarmBotHUD:
         self.last_inv_guard_ts = 0.0
         self.last_ocr_sync_ts = 0.0
         self._startup_menu_checked = False
+        self.last_fivem_hwnd = 0
         self._log_lines: list[str] = ["พร้อมทำงาน (คีย์ลัด เริ่ม/หยุด: ปุ่ม End)"]
         self.inv_search_pos: tuple[int, int] = (0, 0)
         self.inv_slot1_pos: tuple[int, int] = (0, 0)
@@ -2287,7 +2311,7 @@ class FarmBotHUD:
         click all slots right-to-left, read the next OCR timer while FiveM is visible,
         then minimize FiveM & bot back and restore the user's previous window/cursor.
         """
-        fivem_hwnd = find_fivem_window()
+        fivem_hwnd = self.last_fivem_hwnd if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd)) else find_fivem_window()
         if not fivem_hwnd:
             self._set_status("ไม่พบหน้าต่าง FiveM — รอเปิดเกม...", "#f87171")
             return
@@ -2449,6 +2473,8 @@ class FarmBotHUD:
                 # Check if FiveM is currently visible underneath the overlay
                 target_hwnd = get_root_window_at(centers[0][0], centers[0][1])
                 fivem_visible = "fivem" in get_window_title(target_hwnd).lower()
+                if fivem_visible and target_hwnd:
+                    self.last_fivem_hwnd = target_hwnd
 
                 if not fivem_visible:
                     # If we have an active timer, keep counting down even while FiveM is minimized/covered!
