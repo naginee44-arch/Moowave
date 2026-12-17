@@ -10,6 +10,8 @@ import sys
 import threading
 import time
 import tkinter as tk
+from tkinter import messagebox
+import winsound
 
 # ---------------------------------------------------------------------------
 # DPI Awareness (must be set before creating Tk or querying screen coords)
@@ -80,7 +82,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.3.2"
+APP_VERSION = "1.3.3"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -1257,6 +1259,7 @@ class FarmBotHUD:
         self.auto_eat_var = tk.BooleanVar(value=False)
         self.hunger_thresh_var = tk.IntVar(value=10)
         self.auto_manage_cows_var = tk.BooleanVar(value=False)
+        self.min_pet_food_var = tk.IntVar(value=30)
         self.timer_mode_var = tk.BooleanVar(value=False)
         self.timer_min_var = tk.IntVar(value=7)
         self.timer_sec_var = tk.IntVar(value=20)
@@ -1571,6 +1574,9 @@ class FarmBotHUD:
             activeforeground="#22d3ee",
             font=("Segoe UI", 9, "bold"),
         ).pack(side="left")
+
+        tk.Label(r2c, text="PetFood≥", bg="#111827", fg="#fbbf24", font=("Segoe UI", 8)).pack(side="left", padx=(6, 2))
+        tk.Spinbox(r2c, from_=0, to=60, width=3, textvariable=self.min_pet_food_var).pack(side="left")
 
         r2d = tk.Frame(self.drawer, bg="#111827")
         r2d.pack(fill="x", pady=(0, 6))
@@ -2147,14 +2153,16 @@ class FarmBotHUD:
                 return self._auto_eat_food(fivem_hwnd, centers, box_h, reopen_farm=True)
         return False
 
-    def _scan_inventory_cows(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int) -> tuple[int, dict[str, int]]:
+    def _scan_inventory_cows(
+        self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int
+    ) -> tuple[int, dict[str, int], int | None]:
         """
-        Close Farm menu -> open Inventory (T) -> read A1 Beef count & other Cow breeds ->
+        Close Farm menu -> open Inventory (T) -> read A1 Beef, Pet Food & other Cow breeds ->
         close Inventory -> reopen Farm menu.
-        Returns (a1_beef_count, {breed_name: count}).
+        Returns (a1_beef_count, {breed_name: count}, pet_food_count_or_None).
         """
         search_pos, slot1_pos, slot_dx, _use_btn_dy = self._get_inv_coords(fivem_hwnd)
-        self._set_status("กำลังเปิดกระเป๋าเช็กจำนวน A1 Beef และวัวสายพันธุ์อื่น...", "#22d3ee")
+        self._set_status("กำลังเปิดกระเป๋าเช็ก A1 Beef, Pet Food และวัวสายพันธุ์อื่น...", "#22d3ee")
 
         self._open_inventory_clean(fivem_hwnd, centers, box_h)
 
@@ -2168,7 +2176,19 @@ class FarmBotHUD:
             if parsed is not None:
                 a1_count = parsed
 
-        # 2) Check other Cow breeds (Cow Angus, Cow Brahman, etc.)
+        # 2) Check Pet Food count
+        pet_food_count: int | None = None
+        paste_text_at(search_pos[0], search_pos[1], "Pet Food")
+        time.sleep(0.35)
+        if not has_item_in_slot(slot1_pos[0], slot1_pos[1]):
+            pet_food_count = 0
+        else:
+            pf_txt = read_text_from_screen(slot1_pos[0] - 58, slot1_pos[1] - 72, 118, 145)
+            parsed_pf = parse_stack_count(pf_txt)
+            if parsed_pf is not None:
+                pet_food_count = parsed_pf
+
+        # 3) Check other Cow breeds (Cow Angus, Cow Brahman, etc.)
         other_cows: dict[str, int] = {}
         paste_text_at(search_pos[0], search_pos[1], "Cow")
         time.sleep(0.35)
@@ -2187,7 +2207,7 @@ class FarmBotHUD:
                 other_cows[breed] = cnt
 
         self._close_inventory_and_reopen_farm(fivem_hwnd, reopen_farm=True)
-        return a1_count, other_cows
+        return a1_count, other_cows, pet_food_count
 
     def _detect_farm_panel_state(self) -> tuple[bool, tuple[int, int] | None]:
         """
@@ -2318,13 +2338,37 @@ class FarmBotHUD:
         if empty_slots <= 0:
             return False
 
-        a1_count, other_cows = self._scan_inventory_cows(fivem_hwnd, centers, box_h)
+        a1_count, other_cows, pet_food_count = self._scan_inventory_cows(fivem_hwnd, centers, box_h)
         total_other = sum(other_cows.values())
         other_summary = ", ".join(f"{k}:{v}" for k, v in other_cows.items()) or "ไม่มี"
+        pf_str = f"{pet_food_count}/60" if pet_food_count is not None else "?"
         self._set_status(
-            f"เช็กกระเป๋าแล้ว: A1 Beef={a1_count}/10 | สายพันธุ์อื่น({total_other}): {other_summary}",
+            f"เช็กกระเป๋า: A1={a1_count}/10 | PetFood={pf_str} | อื่นๆ({total_other}): {other_summary}",
             "#22d3ee",
         )
+
+        # Rule 0: Pet Food safety check (< min_pet_food, default 30) -> do NOT buy/raise, alert & stop!
+        min_pf = int(self.min_pet_food_var.get())
+        if min_pf > 0 and pet_food_count is not None and pet_food_count < min_pf:
+            try:
+                winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+            except Exception:
+                pass
+            if cur_animals == 0:
+                msg = (
+                    f"Pet Food เหลือ {pet_food_count} ถุง (น้อยกว่า {min_pf})\n"
+                    f"บอทงดซื้อวัวและหยุดทำงานแล้ว (คอกว่าง 0/{max_animals} เดินออกไปซื้ออาหารสัตว์ได้เลย)"
+                )
+                self._set_status(f"⚠ Pet Food เหลือ {pet_food_count} (<{min_pf}) — หยุดบอทอัตโนมัติ!", "#f87171")
+                self.root.after(0, self.stop_bot)
+                self.root.after(150, lambda m=msg: messagebox.showwarning(f"{APP_NAME} — แจ้งเตือนอาหารสัตว์", m))
+                return True
+            else:
+                self._set_status(
+                    f"⚠ Pet Food เหลือ {pet_food_count} (<{min_pf}) — งดลงวัวเพิ่ม รอเก็บเกี่ยวที่เหลือ {cur_animals} ตัว",
+                    "#fbbf24",
+                )
+                return False
 
         # Rule 1: Any single other breed > 5 -> prioritize raising it first
         over5 = [(b, c) for b, c in other_cows.items() if c > 5]
@@ -2806,6 +2850,7 @@ class FarmBotHUD:
             "hunger_x": self.hunger_overlay.x,
             "hunger_y": self.hunger_overlay.y,
             "auto_manage_cows": bool(self.auto_manage_cows_var.get()),
+            "min_pet_food": int(self.min_pet_food_var.get()),
             "inv_search_x": self.inv_search_pos[0],
             "inv_search_y": self.inv_search_pos[1],
             "inv_slot1_x": self.inv_slot1_pos[0],
@@ -2859,6 +2904,8 @@ class FarmBotHUD:
                 self.hunger_overlay.set_geometry(int(data["hunger_x"]), int(data["hunger_y"]))
             if "auto_manage_cows" in data:
                 self.auto_manage_cows_var.set(bool(data["auto_manage_cows"]))
+            if "min_pet_food" in data:
+                self.min_pet_food_var.set(int(data["min_pet_food"]))
             if "inv_search_x" in data and "inv_search_y" in data:
                 self.inv_search_pos = (int(data["inv_search_x"]), int(data["inv_search_y"]))
             if "inv_slot1_x" in data and "inv_slot1_y" in data:
