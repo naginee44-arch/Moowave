@@ -1,6 +1,7 @@
 import ctypes
 from ctypes import wintypes
 import json
+import math
 import os
 import re
 import statistics
@@ -72,7 +73,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.2.4"
+APP_VERSION = "1.2.5"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -648,6 +649,63 @@ def parse_hunger_value(ocr_text: str) -> int | None:
     return nums[0]
 
 
+def read_hunger_arc_percent(x: int, y: int, w: int, h: int) -> int | None:
+    """
+    Measure hunger % (0..100) directly from the circular blue progress ring
+    around the white food icon inside (x, y, w, h). Fast (~3ms) and reliable
+    even when tiny HUD digits cannot be read by Windows OCR.
+    """
+    if w < 30 or h < 30:
+        return None
+    hdc = user32.GetDC(0)
+    try:
+        # 1) Locate white food icon centroid in upper 75% of the box (excludes bottom number pill)
+        wx = 0.0
+        wy = 0.0
+        wc = 0
+        x0, x1 = int(x + 4), int(x + w - 4)
+        y0, y1 = int(y + 4), int(y + int(h * 0.76))
+        for py in range(y0, y1, 2):
+            for px in range(x0, x1, 2):
+                cref = gdi32.GetPixel(hdc, px, py)
+                if cref == -1 or cref == 0xFFFFFFFF:
+                    continue
+                r = cref & 0xFF
+                g = (cref >> 8) & 0xFF
+                b = (cref >> 16) & 0xFF
+                if r > 195 and g > 195 and b > 195:
+                    wx += px
+                    wy += py
+                    wc += 1
+        if wc < 4:
+            return None
+        cx = wx / wc
+        cy = wy / wc
+
+        # 2) Probe 100 angular bins (3.6 deg each) around (cx, cy) for bright blue arc pixels
+        filled = 0
+        radii = (11, 13, 15, 17, 19, 21, 23)
+        for b_idx in range(100):
+            rad = math.radians(b_idx * 3.6)
+            sin_r = math.sin(rad)
+            cos_r = math.cos(rad)
+            for rad_px in radii:
+                px = int(round(cx + rad_px * sin_r))
+                py = int(round(cy - rad_px * cos_r))
+                cref = gdi32.GetPixel(hdc, px, py)
+                if cref == -1 or cref == 0xFFFFFFFF:
+                    continue
+                r = cref & 0xFF
+                g = (cref >> 8) & 0xFF
+                b = (cref >> 16) & 0xFF
+                if b > 165 and r < 70 and (b - g) > 30:
+                    filled += 1
+                    break
+        return filled
+    finally:
+        user32.ReleaseDC(0, hdc)
+
+
 def read_timers_from_screen(x: int, y: int, w: int, h: int) -> list[int]:
     """
     Capture the timer strip above the 5 buttons using Windows built-in OCR
@@ -941,8 +999,8 @@ class HungerOverlay:
 
         self.x = 120
         self.y = 950
-        self.w = 64
-        self.h = 54
+        self.w = 66
+        self.h = 72
         self.locked = False
         self.visible = False
         self.last_val: int | None = None
@@ -977,11 +1035,11 @@ class HungerOverlay:
         else:
             self.win.withdraw()
 
-    def set_geometry(self, x: int, y: int, w: int = 64, h: int = 54):
+    def set_geometry(self, x: int, y: int, w: int = 66, h: int = 72):
         self.x = int(x)
         self.y = int(y)
-        self.w = max(44, int(w))
-        self.h = max(38, int(h))
+        self.w = max(56, int(w))
+        self.h = max(66, int(h))
         self._apply_geometry()
         self.redraw()
 
@@ -1409,6 +1467,19 @@ class FarmBotHUD:
             pady=2,
             cursor="hand2",
             command=self._calibrate_inventory_points,
+        ).pack(side="left", padx=(0, 6))
+
+        tk.Button(
+            r2d,
+            text="ทดสอบกินข้าว",
+            font=("Segoe UI", 8),
+            bg="#1e293b",
+            fg="#f97316",
+            relief="flat",
+            padx=8,
+            pady=2,
+            cursor="hand2",
+            command=self._test_eat_now,
         ).pack(side="left", padx=(0, 6))
 
         self.inv_cal_lbl = tk.Label(
@@ -1912,22 +1983,34 @@ class FarmBotHUD:
                 focus_window(prev_hwnd)
         return ate
 
+    def _test_eat_now(self):
+        """Manual 1-click test for auto-eat flow."""
+        def _worker():
+            fivem_hwnd = find_fivem_window()
+            if not fivem_hwnd:
+                self._set_status("ไม่พบหน้าต่าง FiveM สำหรับทดสอบกินข้าว", "#f87171")
+                return
+            centers = self.overlay.get_screen_centers()
+            box_h = max(24, self.overlay.h - self.overlay.HEADER_H - 5)
+            self._auto_eat_food(fivem_hwnd, centers, box_h, reopen_farm=True)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def _check_hunger_and_eat(
         self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int, force: bool = False
     ) -> bool:
-        """Read hunger HUD number via OCR; if <= threshold, open inventory and eat."""
+        """Read hunger % from the circular blue HUD ring; if <= threshold, open inventory and eat."""
         if not self.auto_eat_var.get():
             return False
         now = time.time()
-        if not force and (now - self.last_hunger_check_ts) < 25.0:
+        if not force and (now - self.last_hunger_check_ts) < 8.0:
             return False
         if (now - self.last_eat_ts) < 25.0:
             return False
 
         self.last_hunger_check_ts = now
         rx, ry, rw, rh = self.hunger_overlay.get_scan_rect()
-        txt = read_text_from_screen(rx, ry, rw, rh)
-        val = parse_hunger_value(txt)
+        val = read_hunger_arc_percent(rx, ry, rw, rh)
         if val is not None:
             self.root.after(0, lambda v=val: self.hunger_overlay.set_value(v))
             thresh = int(self.hunger_thresh_var.get())
