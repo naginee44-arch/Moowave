@@ -73,7 +73,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.2.6"
+APP_VERSION = "1.2.7"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -728,6 +728,25 @@ def has_item_in_slot(cx: int, cy: int) -> bool:
     finally:
         user32.ReleaseDC(0, hdc)
     return bright_hits >= 3
+
+
+def pick_smart_timer_seconds(timers: list[int]) -> int:
+    """
+    Pick the optimal countdown in seconds from OCR'd slot timers,
+    filtering out OCR outlier spikes (e.g. '1:04' misread as '7:04').
+    """
+    if not timers:
+        return 0
+    if len(timers) == 1:
+        return timers[0]
+    med = statistics.median(timers)
+    # Reject crazy high OCR outliers (> median + 45s)
+    clean = [t for t in timers if t <= med + 45] or timers
+    # If all clean cows are within 15s of each other, wait for the last one (+1s) to feed all at once;
+    # otherwise wake up for the earliest cow (+1s) so none starve.
+    if max(clean) - min(clean) <= 15:
+        return max(clean) + 1
+    return min(clean) + 1
 
 
 def read_timers_from_screen(x: int, y: int, w: int, h: int) -> list[int]:
@@ -1723,15 +1742,16 @@ class FarmBotHUD:
 
         def _worker():
             try:
+                capture_ts = time.time()
                 sx, sy, sw, sh = self.overlay.get_timer_scan_rect()
                 timers = read_timers_from_screen(sx, sy, sw, sh)
                 if timers:
-                    # If all cows are close together (<=20s apart), wait for max+2s to feed all at once.
-                    # Otherwise feed the earliest cow (min+2s) and re-read after.
-                    chosen = (max(timers) + 2) if (max(timers) - min(timers) <= 20) else (min(timers) + 2)
-                    self.next_timer_ts = time.time() + chosen
+                    chosen = pick_smart_timer_seconds(timers)
+                    # Anchor to capture_ts (before OCR ran) so OCR latency (~2s) doesn't make us late!
+                    self.next_timer_ts = capture_ts + chosen
                     self.last_ocr_sync_ts = time.time()
-                    mm, ss = divmod(chosen, 60)
+                    remain_now = max(1, int(self.next_timer_ts - time.time()))
+                    mm, ss = divmod(remain_now, 60)
                     found_str = ", ".join(f"{t // 60}:{t % 60:02d}" for t in timers[:5])
                     prefix = "ซิงค์เวลาจากจอ" if silent else "อ่านเวลาจากจอได้"
                     self._set_status(f"{prefix} ({found_str}) -> กดใน {mm:02d}:{ss:02d}", "#38bdf8")
@@ -2302,11 +2322,29 @@ class FarmBotHUD:
                 if self.stop_event.wait(1.2):
                     return
 
-        # Wake NUI focus on a harmless spot above buttons, then click right-to-left
+        # Wake NUI focus on a harmless spot above buttons
         focus_window(fivem_hwnd)
         time.sleep(0.08)
         click_at(rest_pos[0], rest_pos[1], rest_pos=None)
         time.sleep(0.15)
+
+        # If we woke up 1-2s early before buttons lit up, wait up to 3.0s for a button to turn ready
+        sens = int(self.sensitivity_var.get())
+        wait_deadline = time.time() + 3.0
+        while time.time() < wait_deadline and not self.stop_event.is_set():
+            cur_samples = [sample_button_color(x, y) for (x, y) in centers]
+            any_ready = any(
+                classify_button(
+                    rgb,
+                    self.base_colors[i] if i < len(self.base_colors) else (28, 35, 48),
+                    sens,
+                )[1]
+                for i, rgb in enumerate(cur_samples)
+            )
+            if any_ready:
+                break
+            if self.stop_event.wait(0.3):
+                return
 
         for idx, (x, y) in enumerate(reversed(centers)):
             if self.stop_event.is_set():
@@ -2340,19 +2378,22 @@ class FarmBotHUD:
                 return
             sx, sy, sw, sh = self.overlay.get_timer_scan_rect()
             timers: list[int] = []
+            capture_ts = time.time()
             for _attempt in range(3):
                 if self.stop_event.is_set():
                     return
+                capture_ts = time.time()
                 timers = read_timers_from_screen(sx, sy, sw, sh)
                 if timers:
                     break
                 if self.stop_event.wait(1.5):
                     return
             if timers:
-                chosen = (max(timers) + 2) if (max(timers) - min(timers) <= 20) else (min(timers) + 2)
-                self.next_timer_ts = time.time() + chosen
+                chosen = pick_smart_timer_seconds(timers)
+                self.next_timer_ts = capture_ts + chosen
                 self.last_ocr_sync_ts = time.time()
-                mm, ss = divmod(chosen, 60)
+                remain_now = max(1, int(self.next_timer_ts - time.time()))
+                mm, ss = divmod(remain_now, 60)
                 found_str = ", ".join(f"{t // 60}:{t % 60:02d}" for t in timers[:5])
                 self._set_status(f"อ่านเวลารอบใหม่ได้ ({found_str}) -> พับจอ รออีก {mm:02d}:{ss:02d}", "#4ade80")
             else:
