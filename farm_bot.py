@@ -82,7 +82,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.3.4"
+APP_VERSION = "1.3.5"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -827,15 +827,26 @@ def pick_smart_timer_seconds(timers: list[int]) -> int:
 def read_timers_from_screen(x: int, y: int, w: int, h: int) -> list[int]:
     """
     Capture the timer strip above the 5 buttons using Windows built-in OCR
-    and return a list of detected countdowns in seconds (from 'M:SS' text).
+    and return a list of detected countdowns in seconds.
+    Handles 'M:SS', 'M.SS', and colon-dropped 'MSS' (e.g. '104' -> 1:04, '044' -> 0:44).
     """
     out = read_text_from_screen(x, y, w, h)
-    timers = []
-    for m_str, s_str in re.findall(r"(\d{1,2})\s*:\s*(\d{2})", out):
+    if not out:
+        return []
+    timers: list[int] = []
+    # 1) Explicit separator: M:SS, M.SS, M;SS
+    for m_str, s_str in re.findall(r"(?<!\d)(\d{1,2})\s*[:.;]\s*(\d{2})(?!\d)", out):
         m, s = int(m_str), int(s_str)
-        if 0 <= m <= 59 and 0 <= s <= 59:
+        if 0 <= m <= 20 and 0 <= s <= 59:
             total = m * 60 + s
-            if 1 <= total <= 3600:
+            if 1 <= total <= 1200:
+                timers.append(total)
+    # 2) Fallback for colon-dropped 3-digit timers (e.g. '102' -> 1:02, '044' -> 0:44), excluding '100%'
+    if len(timers) < 2:
+        for m_str, s_str in re.findall(r"(?<!\d)([0-9])([0-5]\d)(?!\d|%)", out):
+            m, s = int(m_str), int(s_str)
+            total = m * 60 + s
+            if 5 <= total <= 600:
                 timers.append(total)
     return timers
 

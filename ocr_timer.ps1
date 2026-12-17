@@ -41,11 +41,11 @@ $gRaw = [System.Drawing.Graphics]::FromImage($raw)
 $gRaw.CopyFromScreen($X, $Y, 0, 0, (New-Object System.Drawing.Size($W, $H)))
 $gRaw.Dispose()
 
-# Upscale 2x so small timer digits (e.g. 7:14) are crisp for OCR
-$scaled = New-Object System.Drawing.Bitmap(($W * 2), ($H * 2))
+# Upscale 3x so small timer digits (e.g. 1:04, 0:44, 7:14) are crisp for OCR
+$scaled = New-Object System.Drawing.Bitmap(($W * 3), ($H * 3))
 $gScaled = [System.Drawing.Graphics]::FromImage($scaled)
 $gScaled.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-$gScaled.DrawImage($raw, 0, 0, ($W * 2), ($H * 2))
+$gScaled.DrawImage($raw, 0, 0, ($W * 3), ($H * 3))
 $gScaled.Dispose()
 $raw.Dispose()
 
