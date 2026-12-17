@@ -72,7 +72,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.2.3"
+APP_VERSION = "1.2.4"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -805,9 +805,9 @@ class TargetOverlay:
             "next_btn": (int(self.x + 0.245 * w), ctrl_y),
             "buy_btn": (int(self.x + 0.308 * w), ctrl_y),
             "breed_rect": (
-                int(self.x + 0.045 * w),
+                int(self.x + 0.090 * w),
                 int(ctrl_y - 0.036 * w),
-                int(0.185 * w),
+                int(0.145 * w),
                 int(0.072 * w),
             ),
             "count_rect": (
@@ -1097,6 +1097,7 @@ class FarmBotHUD:
         self.last_inv_guard_ts = 0.0
         self.last_ocr_sync_ts = 0.0
         self._startup_menu_checked = False
+        self._log_lines: list[str] = ["พร้อมทำงาน (คีย์ลัด เริ่ม/หยุด: ปุ่ม End)"]
         self.inv_search_pos: tuple[int, int] = (0, 0)
         self.inv_slot1_pos: tuple[int, int] = (0, 0)
 
@@ -1474,6 +1475,7 @@ class FarmBotHUD:
             bg="#0f172a",
             fg="#94a3b8",
             anchor="w",
+            justify="left",
             padx=6,
             pady=4,
         )
@@ -1507,7 +1509,11 @@ class FarmBotHUD:
     def _set_status(self, text: str, color: str = "#94a3b8"):
         def _apply():
             self.status_lbl.config(text=text, fg=color)
-            self.log_lbl.config(text=f"[{time.strftime('%H:%M:%S')}] {text}")
+            entry = f"[{time.strftime('%H:%M:%S')}] {text}"
+            self._log_lines.append(entry)
+            if len(self._log_lines) > 4:
+                self._log_lines = self._log_lines[-4:]
+            self.log_lbl.config(text="\n".join(self._log_lines))
             self.count_lbl.config(text=f"กดแล้ว {self.click_count}")
 
         self.root.after(0, _apply)
@@ -1845,12 +1851,15 @@ class FarmBotHUD:
         time.sleep(0.85)
 
     def _close_inventory_and_reopen_farm(self, fivem_hwnd, reopen_farm: bool = True):
-        """Close WAVEVY INVENTORY (ESC), then optionally reopen Farm menu (H)."""
+        """Close WAVEVY INVENTORY (ESC, retry if still open), then optionally reopen Farm menu (H)."""
         send_scan_key(SCAN_ESC)
         time.sleep(0.50)
+        if self._is_inventory_open(fivem_hwnd):
+            send_scan_key(SCAN_ESC)
+            time.sleep(0.50)
         if reopen_farm:
             press_h_and_restore(target_hwnd=fivem_hwnd)
-            time.sleep(0.95)
+            time.sleep(1.10)
 
     def _auto_eat_food(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int, reopen_farm: bool = True) -> bool:
         """
@@ -2002,27 +2011,35 @@ class FarmBotHUD:
         # Auto-verify whether shrunk or tall layout currently shows the breed text
         ctrl = self.overlay.get_farm_controls(shrunk=is_shrunk)
         probe_txt = read_text_from_screen(*ctrl["breed_rect"])
-        if not re.search(r"[A-Za-z]{3,}", probe_txt):
+        if not re.search(r"[A-Za-z]{3,}|\$\d+", probe_txt):
             alt_shrunk = not is_shrunk
             alt_ctrl = self.overlay.get_farm_controls(shrunk=alt_shrunk)
             alt_txt = read_text_from_screen(*alt_ctrl["breed_rect"])
-            if re.search(r"[A-Za-z]{3,}", alt_txt):
+            if re.search(r"[A-Za-z]{3,}|\$\d+", alt_txt):
                 is_shrunk = alt_shrunk
                 ctrl = alt_ctrl
 
         matched = False
+        last_seen = ""
+        key_prefix = target_breed[:4].lower()
         for _ in range(8):
             if self.stop_event.is_set():
                 return 0
             b_txt = read_text_from_screen(*ctrl["breed_rect"])
-            if target_breed.lower() in b_txt.lower():
+            last_seen = b_txt.replace("\n", " ").strip()
+            low = last_seen.lower()
+            if target_breed.lower() == "charolais":
+                is_hit = ("char" in low) or ("$" in low) or ("500" in low)
+            else:
+                is_hit = (target_breed.lower() in low) or (len(key_prefix) >= 4 and key_prefix in low)
+            if is_hit:
                 matched = True
                 break
             click_at(ctrl["next_btn"][0], ctrl["next_btn"][1], rest_pos=None)
-            time.sleep(0.35)
+            time.sleep(0.40)
 
         if not matched:
-            self._set_status(f"หาสายพันธุ์ '{target_breed}' ในเมนูฟาร์มไม่เจอ", "#fbbf24")
+            self._set_status(f"หาสายพันธุ์ '{target_breed}' ไม่เจอ (OCR เห็น: '{last_seen}')", "#fbbf24")
             return 0
 
         placed = 0
