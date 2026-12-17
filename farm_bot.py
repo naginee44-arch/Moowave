@@ -82,7 +82,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.3.10"
+APP_VERSION = "1.3.11"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -802,26 +802,32 @@ def is_charolais_icon(ov_x: int, ov_w: int, ctrl_y: int) -> bool:
 
 def has_item_in_slot(cx: int, cy: int) -> bool:
     """
-    Fast pixel check (~1ms) to verify whether an inventory slot at (cx, cy)
-    contains a visible item icon (instead of empty dark navy background).
-    Works without requiring Thai OCR language packs.
+    Fast, zero-false-positive pixel check (~2ms) to verify whether an inventory slot at (cx, cy)
+    contains a real item card by checking pure-white text pixels in BOTH the top stack-count area
+    (e.g. '6|10') and bottom item-name area (e.g. 'ข้าวหน้า...').
+    Immune to bright/colored 3D scenery visible through semi-transparent empty slots.
     """
     hdc = user32.GetDC(0)
-    bright_hits = 0
+    top_white = 0
+    bot_white = 0
     try:
-        for dy in (-18, -9, 0, 9, 18):
-            for dx in (-18, -9, 0, 9, 18):
+        for dy in range(-48, -26, 2):
+            for dx in range(-18, 19, 2):
                 cref = gdi32.GetPixel(hdc, int(cx + dx), int(cy + dy))
                 if cref == -1 or cref == 0xFFFFFFFF:
                     continue
-                r = cref & 0xFF
-                g = (cref >> 8) & 0xFF
-                b = (cref >> 16) & 0xFF
-                if ((r + g + b) / 3.0) > 65 or (max(r, g, b) - min(r, g, b)) > 45:
-                    bright_hits += 1
+                if (cref & 0xFF) > 195 and ((cref >> 8) & 0xFF) > 195 and ((cref >> 16) & 0xFF) > 195:
+                    top_white += 1
+        for dy in range(24, 50, 2):
+            for dx in range(-28, 29, 2):
+                cref = gdi32.GetPixel(hdc, int(cx + dx), int(cy + dy))
+                if cref == -1 or cref == 0xFFFFFFFF:
+                    continue
+                if (cref & 0xFF) > 195 and ((cref >> 8) & 0xFF) > 195 and ((cref >> 16) & 0xFF) > 195:
+                    bot_white += 1
     finally:
         user32.ReleaseDC(0, hdc)
-    return bright_hits >= 3
+    return top_white >= 3 and bot_white >= 6
 
 
 def pick_smart_timer_seconds(timers: list[int]) -> int:
@@ -1932,7 +1938,7 @@ class FarmBotHUD:
             slot1_pos = (rect.left + int(fw * 0.365), rect.top + int(fh * 0.325))
 
         slot_dx = int(fh * 0.098)   # ~106px on 1080p
-        use_btn_dy = int(fh * 0.025)  # ~27px above center on 1080p
+        use_btn_dy = int(fh * 0.023)  # ~25px above center ('ใช้' button in right-click menu)
         return search_pos, slot1_pos, slot_dx, use_btn_dy
 
     def _minimize_bot(self):
@@ -2154,8 +2160,9 @@ class FarmBotHUD:
                 cnt = parse_stack_count(txt)
                 found_item = (cnt is not None and cnt >= 1) or any(k in txt for k in keywords)
             if found_item:
+                # Blur Search <input> by moving to slot1, right-click item, then click 'ใช้'
                 right_click_at(slot1_pos[0], slot1_pos[1])
-                time.sleep(0.40)
+                time.sleep(0.45)
                 click_at(slot1_pos[0], slot1_pos[1] - use_btn_dy, rest_pos=None)
                 time.sleep(1.5)
                 ate = True
