@@ -80,7 +80,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.3.2"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -730,6 +730,55 @@ def read_hunger_arc_percent(x: int, y: int, w: int, h: int) -> int | None:
         return max(0, filled - 2)
     finally:
         user32.ReleaseDC(0, hdc)
+
+
+def is_buy_btn_bright(x: int, y: int) -> bool:
+    """
+    Detect the glowing bright cyan-blue 'ซื้อ' button (visible whenever farm < 5/5).
+    When full (5/5), the button is dim muted teal 'เต็มแล้ว' (B < 150).
+    """
+    hdc = user32.GetDC(0)
+    hits = 0
+    try:
+        for dx in (-16, -8, 0, 8, 16):
+            cref = gdi32.GetPixel(hdc, int(x + dx), int(y))
+            if cref == -1 or cref == 0xFFFFFFFF:
+                continue
+            r = cref & 0xFF
+            g = (cref >> 8) & 0xFF
+            b = (cref >> 16) & 0xFF
+            if b > 175 and g > 125:
+                hits += 1
+    finally:
+        user32.ReleaseDC(0, hdc)
+    return hits >= 2
+
+
+def is_charolais_icon(ov_x: int, ov_w: int, ctrl_y: int) -> bool:
+    """
+    Detect the bright cream-white Charolais cow icon to the left of the breed name
+    (fast pixel fallback when Windows OCR returns empty on small white-on-dark text).
+    """
+    hdc = user32.GetDC(0)
+    hits = 0
+    try:
+        x0 = int(ov_x + 0.045 * ov_w)
+        x1 = int(ov_x + 0.088 * ov_w)
+        y0 = int(ctrl_y - 0.022 * ov_w)
+        y1 = int(ctrl_y + 0.022 * ov_w)
+        for py in range(y0, y1, 3):
+            for px in range(x0, x1, 3):
+                cref = gdi32.GetPixel(hdc, px, py)
+                if cref == -1 or cref == 0xFFFFFFFF:
+                    continue
+                r = cref & 0xFF
+                g = (cref >> 8) & 0xFF
+                b = (cref >> 16) & 0xFF
+                if r > 175 and g > 160 and b > 130 and r >= b:
+                    hits += 1
+    finally:
+        user32.ReleaseDC(0, hdc)
+    return hits >= 5
 
 
 def has_item_in_slot(cx: int, cy: int) -> bool:
@@ -2144,15 +2193,29 @@ class FarmBotHUD:
         """
         Detect whether Wavevy Farm panel is shrunk (0/5 empty) or tall (1..5/5)
         and return (is_shrunk, (cur_animals, max_animals) | None).
+        Uses fast cyan 'ซื้อ' button pixel detection first (zero OCR failure on 0/5!),
+        then falls back to OCR 'สัตว์ X/5'.
         """
-        # Try tall layout first (most common when cows are present)
+        max_slots = int(self.num_slots_var.get())
+        ctrl_shrunk = self.overlay.get_farm_controls(shrunk=True)
         ctrl_tall = self.overlay.get_farm_controls(shrunk=False)
+
+        # 1) Glowing cyan 'ซื้อ' button at shrunk position -> 100% empty 0/5 farm!
+        if is_buy_btn_bright(*ctrl_shrunk["buy_btn"]):
+            return True, (0, max_slots)
+
+        # 2) Glowing cyan 'ซื้อ' button at tall position -> 1..4/5 (has empty slots!)
+        if is_buy_btn_bright(*ctrl_tall["buy_btn"]):
+            parsed = parse_animal_count(read_text_from_screen(*ctrl_tall["count_rect"]))
+            if parsed is not None and parsed[0] < parsed[1]:
+                return False, parsed
+            return False, (max(1, max_slots - 1), max_slots)
+
+        # 3) Otherwise try OCR 'สัตว์ X/5' (e.g. when full 5/5 'เต็มแล้ว')
         parsed = parse_animal_count(read_text_from_screen(*ctrl_tall["count_rect"]))
         if parsed is not None:
             return (parsed[0] == 0), parsed
 
-        # Try shrunk layout (when 0/5 empty farm panel collapses vertically)
-        ctrl_shrunk = self.overlay.get_farm_controls(shrunk=True)
         parsed_s = parse_animal_count(read_text_from_screen(*ctrl_shrunk["count_rect"]))
         if parsed_s is not None:
             return True, parsed_s
@@ -2192,7 +2255,12 @@ class FarmBotHUD:
             last_seen = b_txt.replace("\n", " ").strip()
             low = last_seen.lower()
             if target_breed.lower() == "charolais":
-                is_hit = ("char" in low) or ("$" in low) or ("500" in low)
+                is_hit = (
+                    ("char" in low)
+                    or ("$" in low)
+                    or ("500" in low)
+                    or is_charolais_icon(self.overlay.x, self.overlay.w, ctrl["buy_btn"][1])
+                )
             else:
                 is_hit = (target_breed.lower() in low) or (len(key_prefix) >= 4 and key_prefix in low)
             if is_hit:
@@ -2208,6 +2276,9 @@ class FarmBotHUD:
         placed = 0
         for idx in range(count_to_place):
             if self.stop_event.is_set():
+                break
+            if idx > 0 and not is_buy_btn_bright(*ctrl["buy_btn"]):
+                # Farm became full ('เต็มแล้ว')
                 break
             click_at(ctrl["buy_btn"][0], ctrl["buy_btn"][1], rest_pos=None)
             placed += 1
