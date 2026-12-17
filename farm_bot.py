@@ -32,6 +32,8 @@ WS_EX_LAYERED = 0x00080000
 WS_EX_TRANSPARENT = 0x00000020
 WS_EX_NOACTIVATE = 0x08000000
 GA_ROOT = 2
+SW_MINIMIZE = 6
+SW_RESTORE = 9
 
 INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
@@ -132,6 +134,56 @@ def get_root_window_at(x: int, y: int):
         return 0
     root = user32.GetAncestor(hwnd, GA_ROOT)
     return root or hwnd
+
+
+def find_fivem_window() -> int:
+    """Find the top-level FiveM window HWND even when minimized or covered."""
+    found: list[int] = []
+    EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def _cb(hwnd, _lparam):
+        if user32.IsWindowVisible(hwnd):
+            title = get_window_title(hwnd).lower()
+            if "fivem" in title and "moowave" not in title:
+                found.append(hwnd)
+                return False
+        return True
+
+    try:
+        user32.EnumWindows(EnumWindowsProc(_cb), 0)
+    except Exception:
+        pass
+    return found[0] if found else 0
+
+
+def is_window_minimized(hwnd) -> bool:
+    if not hwnd:
+        return False
+    try:
+        return bool(user32.IsIconic(hwnd))
+    except Exception:
+        return False
+
+
+def minimize_window(hwnd):
+    if not hwnd:
+        return
+    try:
+        user32.ShowWindow(hwnd, SW_MINIMIZE)
+    except Exception:
+        pass
+
+
+def restore_window(hwnd):
+    if not hwnd:
+        return
+    try:
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, SW_RESTORE)
+            time.sleep(0.25)
+        focus_window(hwnd)
+    except Exception:
+        pass
 
 
 def focus_window(hwnd):
@@ -718,6 +770,7 @@ class FarmBotHUD:
         self.color_mode_var = tk.BooleanVar(value=True)
         self.auto_ocr_var = tk.BooleanVar(value=True)
         self.auto_open_h_var = tk.BooleanVar(value=True)
+        self.auto_minimize_var = tk.BooleanVar(value=False)
         self.timer_mode_var = tk.BooleanVar(value=False)
         self.timer_min_var = tk.IntVar(value=7)
         self.timer_sec_var = tk.IntVar(value=20)
@@ -726,10 +779,13 @@ class FarmBotHUD:
         self.ocr_in_progress = False
         self.last_h_press_ts = 0.0
         self.closed_streak = 0
+        self._bot_minimized = False
+        self._minimized_for_cycle = False
 
         # Build HUD + Overlay
         self._build_hud()
         self.overlay = TargetOverlay(self.root, self._on_overlay_moved)
+        self.root.bind("<Map>", self._on_root_map)
 
         self._load_config()
         self._position_hud()
@@ -857,6 +913,22 @@ class FarmBotHUD:
         )
         close_btn.pack(side="right")
 
+        min_btn = tk.Button(
+            bar,
+            text="─",
+            font=("Segoe UI", 9, "bold"),
+            bg=bg,
+            fg="#94a3b8",
+            activebackground="#1e293b",
+            activeforeground="white",
+            relief="flat",
+            padx=6,
+            pady=1,
+            cursor="hand2",
+            command=self._minimize_bot,
+        )
+        min_btn.pack(side="right")
+
         # Subtle status strip
         self.status_lbl = tk.Label(
             panel,
@@ -953,6 +1025,22 @@ class FarmBotHUD:
             activebackground="#111827",
             activeforeground="white",
             font=("Segoe UI", 9),
+        ).pack(side="left")
+
+        r2b = tk.Frame(self.drawer, bg="#111827")
+        r2b.pack(fill="x", pady=(0, 6))
+
+        tk.Checkbutton(
+            r2b,
+            text="พับ FiveM + บอทหลังอ่านเวลา (ครบเวลาปลุกมากดแล้วพับกลับ)",
+            variable=self.auto_minimize_var,
+            command=self._on_auto_minimize_toggle,
+            bg="#111827",
+            fg="#a78bfa",
+            selectcolor="#0f172a",
+            activebackground="#111827",
+            activeforeground="#a78bfa",
+            font=("Segoe UI", 9, "bold"),
         ).pack(side="left")
 
         r3 = tk.Frame(self.drawer, bg="#111827")
@@ -1173,8 +1261,57 @@ class FarmBotHUD:
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    def _on_auto_minimize_toggle(self):
+        if self.auto_minimize_var.get():
+            self.pause_unfocused_var.set(False)
+            self._minimized_for_cycle = False
+        self._save_config()
+
+    def _minimize_bot(self):
+        if self._bot_minimized:
+            return
+        self._bot_minimized = True
+        try:
+            self.overlay.win.withdraw()
+            self.root.overrideredirect(False)
+            self.root.iconify()
+        except Exception:
+            self._bot_minimized = False
+
+    def _on_root_map(self, event):
+        if event.widget is self.root and self._bot_minimized:
+            try:
+                if self.root.state() == "normal":
+                    self.root.after(30, self._restore_bot)
+            except Exception:
+                pass
+
+    def _restore_bot(self):
+        if not self._bot_minimized:
+            return
+        self._bot_minimized = False
+        try:
+            if self.root.state() == "iconic":
+                self.root.deiconify()
+            self.root.overrideredirect(True)
+            self.root.attributes("-topmost", True)
+            self._position_hud()
+            self.overlay.win.deiconify()
+            self.overlay.win.attributes("-topmost", True)
+            if self.overlay.locked:
+                set_click_through(self.overlay.win, True)
+        except Exception:
+            pass
+
     def _update_timer_badge(self, text: str):
-        self.root.after(0, lambda: self.timer_badge.config(text=text))
+        def _apply():
+            self.timer_badge.config(text=text)
+            if self._bot_minimized and text:
+                self.root.title(f"{APP_NAME} {text}")
+            else:
+                self.root.title(f"{APP_NAME} — FiveM Farm Helper")
+
+        self.root.after(0, _apply)
 
     def start_bot(self):
         self.overlay.set_locked(True)
@@ -1193,6 +1330,7 @@ class FarmBotHUD:
         self.last_click_times = [0.0] * len(centers)
         self.next_timer_ts = 0.0
         self.last_ocr_attempt = 0.0
+        self._minimized_for_cycle = False
 
         if self.timer_mode_var.get():
             period = max(5, int(self.timer_min_var.get()) * 60 + int(self.timer_sec_var.get()))
@@ -1210,22 +1348,135 @@ class FarmBotHUD:
     def stop_bot(self):
         self.running = False
         self.stop_event.set()
+        self._minimized_for_cycle = False
+        self._restore_bot()
         self.start_btn.config(text="▶ เริ่มบอท", bg="#16a34a", activebackground="#15803d")
         self.dot_label.config(fg="#64748b")
         self._update_timer_badge("")
         self._set_status("หยุดทำงานแล้ว (กด '🔓 แก้ตำแหน่ง' เพื่อขยับกรอบ)", "#94a3b8")
+
+    def _wake_feed_and_minimize(
+        self,
+        centers: list[tuple[int, int]],
+        rest_pos: tuple[int, int],
+        box_h: int,
+        auto_ocr: bool,
+        auto_minimize: bool,
+    ):
+        """
+        Restore FiveM (if minimized or covered), open Farm menu if closed,
+        click all slots right-to-left, read the next OCR timer while FiveM is visible,
+        then minimize FiveM & bot back and restore the user's previous window/cursor.
+        """
+        fivem_hwnd = find_fivem_window()
+        if not fivem_hwnd:
+            self._set_status("ไม่พบหน้าต่าง FiveM — รอเปิดเกม...", "#f87171")
+            return
+
+        prev_hwnd = user32.GetForegroundWindow()
+        prev_pos = get_cursor_pos()
+        prev_title = get_window_title(prev_hwnd).lower()
+        was_in_fivem = "fivem" in prev_title
+        was_minimized = is_window_minimized(fivem_hwnd)
+        was_bot_min = self._bot_minimized
+
+        self._update_timer_badge("⏱ ปลุกเกม...")
+        self._set_status("ครบเวลา! กำลังปลุก FiveM ขึ้นมาให้อาหาร...", "#fbbf24")
+
+        restore_window(fivem_hwnd)
+        # Give FiveM time to render back after minimizing/switching
+        wait_sec = 1.0 if was_minimized else 0.25
+        if self.stop_event.wait(wait_sec):
+            return
+
+        # If Farm menu is closed and auto_open_h is enabled, open it first
+        if self.auto_open_h_var.get():
+            samples_now = [sample_button_color(x, y) for (x, y) in centers]
+            if is_farm_menu_closed(centers, samples_now, box_h):
+                self._set_status("พบว่าเมนูเลี้ยงสัตว์ปิดอยู่ -> กด H เปิดเมนูให้แล้ว!", "#4ade80")
+                press_h_and_restore(target_hwnd=fivem_hwnd)
+                if self.stop_event.wait(1.2):
+                    return
+
+        # Wake NUI focus on a harmless spot above buttons, then click right-to-left
+        focus_window(fivem_hwnd)
+        time.sleep(0.08)
+        click_at(rest_pos[0], rest_pos[1], rest_pos=None)
+        time.sleep(0.15)
+
+        for idx, (x, y) in enumerate(reversed(centers)):
+            if self.stop_event.is_set():
+                return
+            click_at(x, y, rest_pos=rest_pos if idx == len(centers) - 1 else None)
+            if idx < len(centers) - 1:
+                time.sleep(0.35)
+
+        self.click_count += len(centers)
+        self.last_click_times = [time.time()] * len(centers)
+
+        # Read next timer BEFORE minimizing FiveM back
+        if auto_ocr:
+            self._update_timer_badge("⏱ อ่านเวลา...")
+            self._set_status(f"ให้อาหารครบ {len(centers)} ช่องแล้ว — กำลังอ่านเวลารอบถัดไป...", "#38bdf8")
+            if self.stop_event.wait(2.0):
+                return
+            sx, sy, sw, sh = self.overlay.get_timer_scan_rect()
+            timers: list[int] = []
+            for _attempt in range(3):
+                if self.stop_event.is_set():
+                    return
+                timers = read_timers_from_screen(sx, sy, sw, sh)
+                if timers:
+                    break
+                if self.stop_event.wait(1.5):
+                    return
+            if timers:
+                chosen = (max(timers) + 2) if (max(timers) - min(timers) <= 20) else (min(timers) + 2)
+                self.next_timer_ts = time.time() + chosen
+                mm, ss = divmod(chosen, 60)
+                found_str = ", ".join(f"{t // 60}:{t % 60:02d}" for t in timers[:5])
+                self._set_status(f"อ่านเวลารอบใหม่ได้ ({found_str}) -> พับจอ รออีก {mm:02d}:{ss:02d}", "#4ade80")
+            else:
+                self.next_timer_ts = 0.0
+                self.last_ocr_attempt = time.time() - 10.0
+                self._set_status("กดครบแล้ว แต่อ่านเวลารอบใหม่ไม่เจอ — เปิด FiveM ค้างไว้เพื่ออ่านเวลา", "#fbbf24")
+                return
+        else:
+            period = max(5, int(self.timer_min_var.get()) * 60 + int(self.timer_sec_var.get()))
+            self.next_timer_ts = time.time() + period
+            self._set_status(f"ครบเวลา! กดครบ {len(centers)} ช่องแล้ว -> พับจอกลับ", "#4ade80")
+
+        # Minimize FiveM & bot back if auto_minimize is enabled or they were minimized before
+        if auto_minimize or was_minimized:
+            time.sleep(0.15)
+            minimize_window(fivem_hwnd)
+            self._minimized_for_cycle = True
+
+        if auto_minimize or was_bot_min:
+            self.root.after(0, self._minimize_bot)
+
+        if not was_in_fivem:
+            time.sleep(0.08)
+            user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+            if prev_hwnd and prev_hwnd != fivem_hwnd and "moowave" not in prev_title:
+                focus_window(prev_hwnd)
 
     def _bot_loop(self):
         while not self.stop_event.is_set():
             try:
                 pause_unfocused = bool(self.pause_unfocused_var.get())
                 color_mode = bool(self.color_mode_var.get())
+                auto_ocr = bool(self.auto_ocr_var.get())
                 timer_mode = bool(self.timer_mode_var.get())
+                auto_minimize = bool(self.auto_minimize_var.get())
                 sensitivity = int(self.sensitivity_var.get())
                 cooldown = float(self.cooldown_var.get())
                 centers = self.overlay.get_screen_centers()
+                now = time.time()
+                rest_pos = (centers[0][0], centers[0][1] - 75)
+                box_h = max(24, self.overlay.h - self.overlay.HEADER_H - 5)
 
-                if pause_unfocused:
+                if pause_unfocused and not auto_minimize:
                     title = get_foreground_window_title()
                     if "fivem" not in title.lower():
                         for i in range(len(centers)):
@@ -1235,9 +1486,31 @@ class FarmBotHUD:
                         self.stop_event.wait(0.45)
                         continue
 
-                # Check that FiveM is actually visible underneath the overlay (works even when browsing on monitor 2!)
+                # Check if FiveM is currently visible underneath the overlay
                 target_hwnd = get_root_window_at(centers[0][0], centers[0][1])
-                if "fivem" not in get_window_title(target_hwnd).lower():
+                fivem_visible = "fivem" in get_window_title(target_hwnd).lower()
+
+                if not fivem_visible:
+                    # If we have an active timer, keep counting down even while FiveM is minimized/covered!
+                    if (auto_ocr or timer_mode) and self.next_timer_ts > 0:
+                        remain = self.next_timer_ts - now
+                        if remain <= 0:
+                            self._wake_feed_and_minimize(centers, rest_pos, box_h, auto_ocr, auto_minimize)
+                            self.stop_event.wait(0.5)
+                            continue
+                        mm, ss = divmod(int(remain), 60)
+                        self._update_timer_badge(f"⏱ {mm:02d}:{ss:02d}")
+                        if not self._bot_minimized:
+                            for i in range(len(centers)):
+                                self.root.after(
+                                    0,
+                                    lambda idx=i, t=f"{mm:02d}:{ss:02d}": self.overlay.set_slot_visual(
+                                        idx, f"พับ {t}", "#a78bfa"
+                                    ),
+                                )
+                        self.stop_event.wait(0.5)
+                        continue
+
                     for i in range(len(centers)):
                         self.root.after(
                             0, lambda idx=i: self.overlay.set_slot_visual(idx, "บังจอเกม", "#64748b")
@@ -1245,9 +1518,21 @@ class FarmBotHUD:
                     self.stop_event.wait(0.5)
                     continue
 
-                now = time.time()
-                rest_pos = (centers[0][0], centers[0][1] - 75)
-                box_h = max(24, self.overlay.h - self.overlay.HEADER_H - 5)
+                # Auto-minimize FiveM + bot once we have a valid timer (>15s left) for this cycle
+                if (
+                    auto_minimize
+                    and not self._minimized_for_cycle
+                    and (auto_ocr or timer_mode)
+                    and self.next_timer_ts > 0
+                    and (self.next_timer_ts - now) > 15
+                ):
+                    self._minimized_for_cycle = True
+                    mm, ss = divmod(int(self.next_timer_ts - now), 60)
+                    self._set_status(f"อ่านเวลาแล้ว ({mm:02d}:{ss:02d}) -> พับ FiveM + บอท (จะปลุกเมื่อครบเวลา)", "#a78bfa")
+                    minimize_window(target_hwnd)
+                    self.root.after(0, self._minimize_bot)
+                    self.stop_event.wait(0.5)
+                    continue
 
                 # Sample buttons first so we can check if the Farm menu is open or closed
                 samples = [sample_button_color(x, y) for (x, y) in centers]
@@ -1279,7 +1564,6 @@ class FarmBotHUD:
                     self.closed_streak = 0
 
                 # --- 1) Auto-OCR / Manual Timer Sweep Mode ---
-                auto_ocr = bool(self.auto_ocr_var.get())
                 if auto_ocr or timer_mode:
                     if auto_ocr and self.next_timer_ts <= 0:
                         self._update_timer_badge("⏱ อ่านจอ...")
@@ -1288,6 +1572,10 @@ class FarmBotHUD:
                     elif self.next_timer_ts > 0:
                         remain = self.next_timer_ts - now
                         if remain <= 0:
+                            if auto_minimize:
+                                self._wake_feed_and_minimize(centers, rest_pos, box_h, auto_ocr, auto_minimize)
+                                self.stop_event.wait(0.5)
+                                continue
                             self._update_timer_badge("⏱ กดทุกช่อง!")
                             for i in range(len(centers)):
                                 self.root.after(
@@ -1388,6 +1676,7 @@ class FarmBotHUD:
             "color_mode": bool(self.color_mode_var.get()),
             "auto_ocr": bool(self.auto_ocr_var.get()),
             "auto_open_h": bool(self.auto_open_h_var.get()),
+            "auto_minimize": bool(self.auto_minimize_var.get()),
             "timer_mode": bool(self.timer_mode_var.get()),
             "timer_min": int(self.timer_min_var.get()),
             "timer_sec": int(self.timer_sec_var.get()),
@@ -1426,6 +1715,8 @@ class FarmBotHUD:
                 self.auto_ocr_var.set(bool(data["auto_ocr"]))
             if "auto_open_h" in data:
                 self.auto_open_h_var.set(bool(data["auto_open_h"]))
+            if "auto_minimize" in data:
+                self.auto_minimize_var.set(bool(data["auto_minimize"]))
             if "timer_mode" in data:
                 self.timer_mode_var.set(bool(data["timer_mode"]))
             if "timer_min" in data:
