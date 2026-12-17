@@ -84,7 +84,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.4.2"
+APP_VERSION = "1.4.3"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -2721,9 +2721,11 @@ class FarmBotHUD:
         if not parsed_cnt:
             return False
         cur_animals, max_animals = parsed_cnt
-        empty_slots = max_animals - cur_animals
-        if empty_slots <= 0:
+        # Only check inventory & buy/place new cows when farm is completely empty (0/5).
+        # While any cows are still growing (1..5/5), never interrupt to buy more!
+        if cur_animals > 0:
             return False
+        empty_slots = max_animals
 
         a1_count, other_cows, pet_food_count = self._scan_inventory_cows(fivem_hwnd, centers, box_h)
         total_other = sum(other_cows.values())
@@ -3086,8 +3088,8 @@ class FarmBotHUD:
                         if self.stop_event.wait(1.2):
                             break
                         _sh, parsed_start = self._detect_farm_panel_state()
-                    # If farm has empty slots (e.g. 0/5 on fresh login), buy/place cows right away!
-                    if parsed_start is not None and parsed_start[0] < parsed_start[1]:
+                    # Only buy/place cows on startup when farm is completely empty (0/5)
+                    if parsed_start is not None and parsed_start[0] == 0:
                         if self.auto_manage_cows_var.get():
                             self._manage_cows_if_needed(target_hwnd, centers, box_h, force=True)
                             if self.stop_event.is_set() or not self.running:
