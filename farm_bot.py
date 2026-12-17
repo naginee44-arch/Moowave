@@ -82,7 +82,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.3.6"
+APP_VERSION = "1.3.7"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -817,9 +817,9 @@ def pick_smart_timer_seconds(timers: list[int]) -> int:
     med = statistics.median(timers)
     # Reject crazy high OCR outliers (> median + 45s)
     clean = [t for t in timers if t <= med + 45] or timers
-    # If all clean cows are within 15s of each other, wait for the last one (+1s) to feed all at once;
+    # If all clean cows are within 25s of each other, wait for the last one (+1s) to feed all 5 together;
     # otherwise wake up for the earliest cow (+1s) so none starve.
-    if max(clean) - min(clean) <= 15:
+    if max(clean) - min(clean) <= 25:
         return max(clean) + 1
     return min(clean) + 1
 
@@ -2799,12 +2799,12 @@ class FarmBotHUD:
                         else:
                             mm, ss = divmod(int(remain), 60)
                             self._update_timer_badge(f"⏱ {mm:02d}:{ss:02d}")
-                            # Periodically re-sync OCR timer every 60s while FiveM is visible
+                            # Periodically re-sync OCR timer every 15s while FiveM is visible
                             if (
                                 auto_ocr
-                                and remain > 20
+                                and remain > 10
                                 and not self.ocr_in_progress
-                                and (now - self.last_ocr_sync_ts) >= 60.0
+                                and (now - self.last_ocr_sync_ts) >= 15.0
                             ):
                                 self._trigger_ocr_async(silent=True)
                 else:
