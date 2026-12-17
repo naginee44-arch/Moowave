@@ -84,7 +84,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.4.2"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -1078,6 +1078,7 @@ class TargetOverlay:
             "prev_btn": (int(self.x + 0.018 * w), ctrl_y),
             "next_btn": (int(self.x + 0.245 * w), ctrl_y),
             "buy_btn": (int(self.x + 0.308 * w), ctrl_y),
+            "close_btn": (int(self.x + 0.983 * w), int(panel_top + 0.025 * w)),
             "breed_rect": (
                 int(self.x + 0.090 * w),
                 int(ctrl_y - 0.036 * w),
@@ -2134,12 +2135,8 @@ class FarmBotHUD:
                 click_at(centers[0][0], max(40, centers[0][1] - 75), rest_pos=None)
                 time.sleep(0.15)
 
-            # Close Farm menu safely with H if open
-            _sh, parsed_farm = self._detect_farm_panel_state()
-            samples_now = [sample_button_color(x, y) for (x, y) in centers]
-            if parsed_farm is not None or not is_farm_menu_closed(centers, samples_now, box_h):
-                send_scan_key(SCAN_H, hold=0.10)
-                time.sleep(0.55)
+            # Close Farm menu safely via its '×' button
+            self._close_farm_menu_safely(fivem_hwnd, centers, box_h)
 
             # Open Red Locker (E)
             self._set_status(f"A1 เต็ม 10 -> กด E เปิดตู้แดงเช็กท้ายรถคันที่ {car_idx + 1}/{num_cars}...", "#f472b6")
@@ -2368,9 +2365,28 @@ class FarmBotHUD:
             return True
         return False
 
+    def _close_farm_menu_safely(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int):
+        """
+        Close WAVEVY FARM UI by clicking its top-right '×' button (works 100% inside NUI
+        and NEVER opens the GTA Pause Map, unlike ESC).
+        """
+        is_shrunk, parsed_farm = self._detect_farm_panel_state()
+        samples_now = [sample_button_color(x, y) for (x, y) in centers]
+        if parsed_farm is None and is_farm_menu_closed(centers, samples_now, box_h):
+            return
+        ctrl = self.overlay.get_farm_controls(shrunk=is_shrunk)
+        click_at(ctrl["close_btn"][0], ctrl["close_btn"][1], rest_pos=None)
+        time.sleep(0.45)
+        # If still open (e.g. tall vs shrunk mismatch), try the alternate '×' position
+        samples_after = [sample_button_color(x, y) for (x, y) in centers]
+        if not is_farm_menu_closed(centers, samples_after, box_h):
+            alt_ctrl = self.overlay.get_farm_controls(shrunk=not is_shrunk)
+            click_at(alt_ctrl["close_btn"][0], alt_ctrl["close_btn"][1], rest_pos=None)
+            time.sleep(0.45)
+
     def _open_inventory_clean(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int) -> bool:
         """
-        Focus FiveM with a wake-up click, close Farm menu safely via H toggle (never opens GTA Map),
+        Focus FiveM, close Farm menu by clicking its '×' button (never opens GTA Map),
         then press T to open WAVEVY INVENTORY. Returns True ONLY if inventory is confirmed open.
         """
         restore_window(fivem_hwnd)
@@ -2378,27 +2394,16 @@ class FarmBotHUD:
         if self._is_inventory_open(fivem_hwnd):
             return True
 
-        # Wake FiveM input focus with a harmless click inside the game window
-        if centers:
-            click_at(centers[0][0], max(40, centers[0][1] - 75), rest_pos=None)
-            time.sleep(0.20)
+        # Close Farm UI via its '×' close button so NUI releases focus cleanly back to GTA V
+        self._close_farm_menu_safely(fivem_hwnd, centers, box_h)
 
-        _sh, parsed_farm = self._detect_farm_panel_state()
-        samples_now = [sample_button_color(x, y) for (x, y) in centers]
-        if parsed_farm is not None or not is_farm_menu_closed(centers, samples_now, box_h):
-            send_scan_key(SCAN_H, hold=0.10)
-            time.sleep(0.60)
         send_scan_key(SCAN_T, hold=0.10)
         time.sleep(0.95)
         if self._is_inventory_open(fivem_hwnd):
             return True
 
-        # Retry once (in case Farm menu needed H again or T was swallowed)
-        if centers:
-            click_at(centers[0][0], max(40, centers[0][1] - 75), rest_pos=None)
-            time.sleep(0.15)
-        send_scan_key(SCAN_H, hold=0.10)
-        time.sleep(0.60)
+        # Retry once: click harmless spot, close Farm '×' again, press T
+        self._close_farm_menu_safely(fivem_hwnd, centers, box_h)
         send_scan_key(SCAN_T, hold=0.10)
         time.sleep(0.95)
         return self._is_inventory_open(fivem_hwnd)
@@ -2486,7 +2491,7 @@ class FarmBotHUD:
     def _test_eat_now(self):
         """Manual 1-click test for auto-eat flow."""
         def _worker():
-            fivem_hwnd = find_fivem_window()
+            fivem_hwnd = self.last_fivem_hwnd if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd)) else find_fivem_window()
             if not fivem_hwnd:
                 self._set_status("ไม่พบหน้าต่าง FiveM สำหรับทดสอบกินข้าว", "#f87171")
                 return
