@@ -82,7 +82,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.3.3"
+APP_VERSION = "1.3.4"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -219,17 +219,15 @@ def minimize_window(hwnd):
 
 
 def restore_window(hwnd):
-    """Reliably un-minimize and bring hwnd to the very front (bypasses Windows foreground lock)."""
+    """Reliably un-minimize and bring hwnd to the very front without sending Alt (which can trap NUI clicks)."""
     if not hwnd:
         return
     try:
         if user32.IsIconic(hwnd):
             user32.ShowWindow(hwnd, SW_RESTORE)
-            time.sleep(0.25)
+            time.sleep(0.35)
         else:
             user32.ShowWindow(hwnd, SW_SHOW)
-        # Brief Alt tap grants foreground permission when MooWave itself is minimized
-        send_vk_key(VK_MENU, hold=0.02)
         focus_window(hwnd)
         user32.BringWindowToTop(hwnd)
         user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
@@ -2452,7 +2450,7 @@ class FarmBotHUD:
 
         restore_window(fivem_hwnd)
         # Give FiveM time to render back after minimizing/switching
-        wait_sec = 1.0 if was_minimized else 0.25
+        wait_sec = 1.4 if was_minimized else 0.30
         if self.stop_event.wait(wait_sec):
             return
 
@@ -2470,11 +2468,14 @@ class FarmBotHUD:
                 if self.stop_event.wait(1.2):
                     return
 
-        # Wake NUI focus on a harmless spot above buttons
+        # Wake NUI focus on a harmless spot above buttons (2 clicks when un-minimizing so NUI is 100% active)
         focus_window(fivem_hwnd)
-        time.sleep(0.08)
+        time.sleep(0.10)
         click_at(rest_pos[0], rest_pos[1], rest_pos=None)
-        time.sleep(0.15)
+        time.sleep(0.20)
+        if was_minimized:
+            click_at(rest_pos[0], rest_pos[1], rest_pos=None)
+            time.sleep(0.20)
 
         # If we woke up 1-2s early before buttons lit up, wait up to 3.0s for a button to turn ready
         sens = int(self.sensitivity_var.get())
@@ -2500,6 +2501,26 @@ class FarmBotHUD:
             click_at(x, y, rest_pos=rest_pos if idx == len(centers) - 1 else None)
             if idx < len(centers) - 1:
                 time.sleep(0.35)
+
+        # Verify: if any slot is STILL 'ให้อาหาร' / 'เก็บเกี่ยว' (e.g. NUI swallowed 1st pass), click them again!
+        if not self.stop_event.wait(0.60):
+            after_samples = [sample_button_color(x, y) for (x, y) in centers]
+            still_ready = [
+                centers[i]
+                for i, rgb in enumerate(after_samples)
+                if classify_button(
+                    rgb,
+                    self.base_colors[i] if i < len(self.base_colors) else (28, 35, 48),
+                    sens,
+                )[1]
+            ]
+            if still_ready:
+                for idx, (x, y) in enumerate(reversed(still_ready)):
+                    if self.stop_event.is_set():
+                        return
+                    click_at(x, y, rest_pos=rest_pos if idx == len(still_ready) - 1 else None)
+                    if idx < len(still_ready) - 1:
+                        time.sleep(0.35)
 
         self.click_count += len(centers)
         self.last_click_times = [time.time()] * len(centers)
