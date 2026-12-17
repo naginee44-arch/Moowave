@@ -72,7 +72,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.2.2"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -789,29 +789,31 @@ class TargetOverlay:
         scan_h = int(box_h * 2.6)
         return (int(self.x), int(scan_y), int(self.w), int(scan_h))
 
-    def get_farm_controls(self) -> dict:
+    def get_farm_controls(self, shrunk: bool = False) -> dict:
         """
         Compute proportional coordinates of Wavevy Farm UI controls
         relative to the 5-button overlay (ov_x, btn_top, ov_w).
+        When the farm is empty (0/5), the panel shrinks vertically so the top bar sits lower.
         """
         w = max(200, int(self.w))
         btn_top = int(self.y + self.HEADER_H)
-        ctrl_y = int(btn_top - 0.274 * w)
+        panel_top = btn_top - int((0.235 if shrunk else 0.375) * w)
+        ctrl_y = panel_top + int(0.100 * w)
         return {
             "prev_btn": (int(self.x + 0.018 * w), ctrl_y),
-            "next_btn": (int(self.x + 0.251 * w), ctrl_y),
-            "buy_btn": (int(self.x + 0.322 * w), ctrl_y),
+            "next_btn": (int(self.x + 0.245 * w), ctrl_y),
+            "buy_btn": (int(self.x + 0.308 * w), ctrl_y),
             "breed_rect": (
                 int(self.x + 0.045 * w),
-                int(btn_top - 0.315 * w),
+                int(ctrl_y - 0.036 * w),
                 int(0.185 * w),
-                int(0.075 * w),
+                int(0.072 * w),
             ),
             "count_rect": (
-                int(self.x + 0.74 * w),
-                int(btn_top - 0.385 * w),
-                int(0.14 * w),
-                int(0.065 * w),
+                int(self.x + 0.73 * w),
+                int(panel_top + 0.018 * w),
+                int(0.15 * w),
+                int(0.058 * w),
             ),
         }
 
@@ -1963,13 +1965,47 @@ class FarmBotHUD:
         self._close_inventory_and_reopen_farm(fivem_hwnd, reopen_farm=True)
         return a1_count, other_cows
 
-    def _select_breed_and_place(self, fivem_hwnd, target_breed: str, count_to_place: int) -> int:
-        """Cycle '>' in Wavevy Farm selector until target_breed is shown, then click Buy/Place."""
+    def _detect_farm_panel_state(self) -> tuple[bool, tuple[int, int] | None]:
+        """
+        Detect whether Wavevy Farm panel is shrunk (0/5 empty) or tall (1..5/5)
+        and return (is_shrunk, (cur_animals, max_animals) | None).
+        """
+        # Try tall layout first (most common when cows are present)
+        ctrl_tall = self.overlay.get_farm_controls(shrunk=False)
+        parsed = parse_animal_count(read_text_from_screen(*ctrl_tall["count_rect"]))
+        if parsed is not None:
+            return (parsed[0] == 0), parsed
+
+        # Try shrunk layout (when 0/5 empty farm panel collapses vertically)
+        ctrl_shrunk = self.overlay.get_farm_controls(shrunk=True)
+        parsed_s = parse_animal_count(read_text_from_screen(*ctrl_shrunk["count_rect"]))
+        if parsed_s is not None:
+            return True, parsed_s
+
+        return False, None
+
+    def _select_breed_and_place(
+        self, fivem_hwnd, target_breed: str, count_to_place: int, is_shrunk: bool = False
+    ) -> int:
+        """
+        Cycle '>' in Wavevy Farm selector until target_breed is shown, then click Buy/Place.
+        Automatically handles panel height expanding from shrunk (0/5) to tall (1/5+) after 1st click.
+        """
         if count_to_place <= 0:
             return 0
-        ctrl = self.overlay.get_farm_controls()
         focus_window(fivem_hwnd)
         time.sleep(0.1)
+
+        # Auto-verify whether shrunk or tall layout currently shows the breed text
+        ctrl = self.overlay.get_farm_controls(shrunk=is_shrunk)
+        probe_txt = read_text_from_screen(*ctrl["breed_rect"])
+        if not re.search(r"[A-Za-z]{3,}", probe_txt):
+            alt_shrunk = not is_shrunk
+            alt_ctrl = self.overlay.get_farm_controls(shrunk=alt_shrunk)
+            alt_txt = read_text_from_screen(*alt_ctrl["breed_rect"])
+            if re.search(r"[A-Za-z]{3,}", alt_txt):
+                is_shrunk = alt_shrunk
+                ctrl = alt_ctrl
 
         matched = False
         for _ in range(8):
@@ -1987,12 +2023,18 @@ class FarmBotHUD:
             return 0
 
         placed = 0
-        for _ in range(count_to_place):
+        for idx in range(count_to_place):
             if self.stop_event.is_set():
                 break
             click_at(ctrl["buy_btn"][0], ctrl["buy_btn"][1], rest_pos=None)
             placed += 1
-            time.sleep(0.55)
+            if is_shrunk and idx == 0:
+                # Buying the 1st cow expands the panel from 0/5 (shrunk) to 1/5 (tall)!
+                time.sleep(0.75)
+                is_shrunk = False
+                ctrl = self.overlay.get_farm_controls(shrunk=False)
+            else:
+                time.sleep(0.55)
         return placed
 
     def _manage_cows_if_needed(
@@ -2014,9 +2056,7 @@ class FarmBotHUD:
             return False
         self.last_cow_check_ts = now
 
-        ctrl = self.overlay.get_farm_controls()
-        cnt_txt = read_text_from_screen(*ctrl["count_rect"])
-        parsed_cnt = parse_animal_count(cnt_txt)
+        is_shrunk, parsed_cnt = self._detect_farm_panel_state()
         if not parsed_cnt:
             return False
         cur_animals, max_animals = parsed_cnt
@@ -2039,7 +2079,7 @@ class FarmBotHUD:
             breed, avail = over5[0]
             to_place = min(empty_slots, avail)
             self._set_status(f"วัว {breed} มี {avail} ตัว (>5) -> เลี้ยง {breed} ก่อน ({to_place} ตัว)", "#22d3ee")
-            self._select_breed_and_place(fivem_hwnd, breed, to_place)
+            self._select_breed_and_place(fivem_hwnd, breed, to_place, is_shrunk=is_shrunk)
             self.next_timer_ts = 0.0
             self.last_ocr_attempt = time.time() - 10.0
             return True
@@ -2047,7 +2087,7 @@ class FarmBotHUD:
         # Rule 2: A1 Beef < 10 -> buy/raise Charolais
         if a1_count < 10:
             self._set_status(f"A1 Beef มี {a1_count}/10 -> ซื้อ/เลี้ยง Charolais เพิ่ม {empty_slots} ตัว", "#4ade80")
-            self._select_breed_and_place(fivem_hwnd, "Charolais", empty_slots)
+            self._select_breed_and_place(fivem_hwnd, "Charolais", empty_slots, is_shrunk=is_shrunk)
             self.next_timer_ts = 0.0
             self.last_ocr_attempt = time.time() - 10.0
             return True
@@ -2055,12 +2095,15 @@ class FarmBotHUD:
         # Rule 3: A1 Beef >= 10 -> raise other breeds ONLY if total >= 5
         if total_other >= 5:
             remaining = empty_slots
+            cur_shrunk = is_shrunk
             for breed, avail in sorted(other_cows.items(), key=lambda x: x[1], reverse=True):
                 if remaining <= 0 or self.stop_event.is_set():
                     break
                 take = min(remaining, avail)
                 self._set_status(f"A1 Beef ครบ 10 -> สลับเลี้ยง {breed} ({take} ตัว)", "#22d3ee")
-                self._select_breed_and_place(fivem_hwnd, breed, take)
+                placed = self._select_breed_and_place(fivem_hwnd, breed, take, is_shrunk=cur_shrunk)
+                if placed > 0:
+                    cur_shrunk = False
                 remaining -= take
             self.next_timer_ts = 0.0
             self.last_ocr_attempt = time.time() - 10.0
