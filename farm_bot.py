@@ -84,7 +84,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.4.1"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -833,6 +833,33 @@ def is_charolais_icon(ov_x: int, ov_w: int, ctrl_y: int) -> bool:
     finally:
         user32.ReleaseDC(0, hdc)
     return hits >= 5
+
+
+def is_car_ready(car_x: int, car_y: int) -> bool:
+    """
+    Check the top-right status badge of a Garage vehicle card:
+    - Cyan-blue ('พร้อมใช้งาน') -> True
+    - Red ('ไม่พร้อมใช้งาน') or empty -> False
+    """
+    hdc = user32.GetDC(0)
+    cyan_hits = 0
+    red_hits = 0
+    try:
+        for dy in range(-85, -30, 3):
+            for dx in range(0, 95, 3):
+                cref = gdi32.GetPixel(hdc, int(car_x + dx), int(car_y + dy))
+                if cref == -1 or cref == 0xFFFFFFFF:
+                    continue
+                r = cref & 0xFF
+                g = (cref >> 8) & 0xFF
+                b = (cref >> 16) & 0xFF
+                if b > 155 and g > 120 and r < 95:
+                    cyan_hits += 1
+                elif r > 125 and g < 75 and b < 85:
+                    red_hits += 1
+    finally:
+        user32.ReleaseDC(0, hdc)
+    return cyan_hits >= 3 and cyan_hits > red_hits
 
 
 def has_item_in_slot(cx: int, cy: int) -> bool:
@@ -2121,6 +2148,14 @@ class FarmBotHUD:
 
             car_x = tc["car1"][0] + car_idx * tc["car_dx"]
             car_y = tc["car1"][1]
+            if not is_car_ready(car_x, car_y):
+                self._set_status(
+                    f"รถคันที่ {car_idx + 1} ไม่พร้อมใช้งาน (สีแดง) -> ข้ามไปคันถัดไป",
+                    "#94a3b8",
+                )
+                send_scan_key(SCAN_ESC)
+                time.sleep(0.55)
+                continue
             right_click_at(car_x, car_y)
             time.sleep(0.40)
             click_at(car_x, car_y - tc["open_trunk_dy"], rest_pos=None)
@@ -2930,6 +2965,13 @@ class FarmBotHUD:
             self.next_timer_ts = time.time() + period
             self._set_status(f"ครบเวลา! กดครบ {len(centers)} ช่องแล้ว -> พับจอกลับ", "#4ade80")
 
+        # Only minimize FiveM & bot back if next timer is > 30s (if <= 30s, stay open & use button color detection!)
+        remain_after = (self.next_timer_ts - time.time()) if self.next_timer_ts > 0 else 0
+        if remain_after <= 30 and bool(self.color_mode_var.get()):
+            self._minimized_for_cycle = False
+            self._set_status(f"เวลาเหลือน้อย ({int(max(0, remain_after))} วิ ≤ 30 วิ) — เปิดจอไว้จับสีปุ่มเป็นหลัก!", "#38bdf8")
+            return
+
         # Minimize FiveM & bot back if auto_minimize is enabled or they were minimized before
         if auto_minimize or was_minimized:
             time.sleep(0.15)
@@ -3004,13 +3046,13 @@ class FarmBotHUD:
                     self.stop_event.wait(0.5)
                     continue
 
-                # Auto-minimize FiveM + bot once we have a valid timer (>15s left) for this cycle
+                # Auto-minimize FiveM + bot ONLY when timer > 30s (if <= 30s, stay open & rely on color detection!)
                 if (
                     auto_minimize
                     and not self._minimized_for_cycle
                     and (auto_ocr or timer_mode)
                     and self.next_timer_ts > 0
-                    and (self.next_timer_ts - now) > 15
+                    and (self.next_timer_ts - now) > 30
                 ):
                     self._minimized_for_cycle = True
                     mm, ss = divmod(int(self.next_timer_ts - now), 60)
@@ -3105,32 +3147,40 @@ class FarmBotHUD:
                     elif self.next_timer_ts > 0:
                         remain = self.next_timer_ts - now
                         if remain <= 0:
-                            if auto_minimize:
+                            # When FiveM is visible and color_mode is ON, let color detection click as soon as buttons light up
+                            # (only force timer sweep if > 3s past 0:00 as a safety backup)
+                            if color_mode and remain > -3.0:
+                                self._update_timer_badge("🎨 จับสีปุ่ม")
+                            elif auto_minimize:
                                 self._wake_feed_and_minimize(centers, rest_pos, box_h, auto_ocr, auto_minimize)
                                 self.stop_event.wait(0.5)
                                 continue
-                            self._update_timer_badge("⏱ กดทุกช่อง!")
-                            for i in range(len(centers)):
-                                self.root.after(
-                                    0, lambda idx=i: self.overlay.set_slot_visual(idx, "กดตามเวลา!", "#fbbf24")
-                                )
-                            click_all_and_restore(centers, rest_pos=rest_pos, target_hwnd=target_hwnd)
-                            self.click_count += len(centers)
-                            self.last_click_times = [time.time()] * len(centers)
-                            if auto_ocr:
-                                # Re-read the fresh timer from the screen after UI updates (~3s)
-                                self.next_timer_ts = 0.0
-                                self.last_ocr_attempt = time.time() - 9.0
-                                self._set_status(f"ครบเวลา! กดครบ {len(centers)} ช่องแล้ว — กำลังอ่านเวลารอบถัดไป...", "#fbbf24")
                             else:
-                                period = max(5, int(self.timer_min_var.get()) * 60 + int(self.timer_sec_var.get()))
-                                self.next_timer_ts = time.time() + period
-                                self._set_status(f"ครบเวลา! กดครบ {len(centers)} ช่องแล้ว", "#fbbf24")
-                            self.stop_event.wait(0.5)
-                            continue
+                                self._update_timer_badge("⏱ กดทุกช่อง!")
+                                for i in range(len(centers)):
+                                    self.root.after(
+                                        0, lambda idx=i: self.overlay.set_slot_visual(idx, "กดตามเวลา!", "#fbbf24")
+                                    )
+                                click_all_and_restore(centers, rest_pos=rest_pos, target_hwnd=target_hwnd)
+                                self.click_count += len(centers)
+                                self.last_click_times = [time.time()] * len(centers)
+                                if auto_ocr:
+                                    # Re-read the fresh timer from the screen after UI updates (~3s)
+                                    self.next_timer_ts = 0.0
+                                    self.last_ocr_attempt = time.time() - 9.0
+                                    self._set_status(f"ครบเวลา! กดครบ {len(centers)} ช่องแล้ว — กำลังอ่านเวลารอบถัดไป...", "#fbbf24")
+                                else:
+                                    period = max(5, int(self.timer_min_var.get()) * 60 + int(self.timer_sec_var.get()))
+                                    self.next_timer_ts = time.time() + period
+                                    self._set_status(f"ครบเวลา! กดครบ {len(centers)} ช่องแล้ว", "#fbbf24")
+                                self.stop_event.wait(0.5)
+                                continue
                         else:
                             mm, ss = divmod(int(remain), 60)
-                            self._update_timer_badge(f"⏱ {mm:02d}:{ss:02d}")
+                            if remain <= 30 and color_mode:
+                                self._update_timer_badge(f"🎨 {mm:02d}:{ss:02d}")
+                            else:
+                                self._update_timer_badge(f"⏱ {mm:02d}:{ss:02d}")
                             # Periodically re-sync OCR timer every 15s while FiveM is visible
                             if (
                                 auto_ocr
