@@ -48,6 +48,7 @@ user32.CloseClipboard.restype = wintypes.BOOL
 # Win32 Constants
 VK_END = 0x23
 VK_BACK = 0x08
+VK_RETURN = 0x0D
 VK_CONTROL = 0x11
 VK_A = 0x41
 VK_V = 0x56
@@ -75,6 +76,7 @@ MOUSEEVENTF_RIGHTUP = 0x0010
 KEYEVENTF_SCANCODE = 0x0008
 KEYEVENTF_KEYUP = 0x0002
 SCAN_ESC = 0x01
+SCAN_E = 0x12
 SCAN_T = 0x14
 SCAN_H = 0x23  # Hardware scan code for 'H' key (works in FiveM / DirectInput)
 CF_UNICODETEXT = 13
@@ -82,7 +84,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.3.11"
+APP_VERSION = "1.4.0"
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -354,6 +356,26 @@ def right_click_at(x: int, y: int):
     time.sleep(0.05)
     user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
     time.sleep(0.05)
+
+
+def drag_from_to(x1: int, y1: int, x2: int, y2: int, steps: int = 12, duration: float = 0.35):
+    """Smooth left-button drag from (x1, y1) to (x2, y2) for FiveM NUI inventory transfers."""
+    user32.SetCursorPos(int(x1), int(y1))
+    time.sleep(0.08)
+    extra = ctypes.c_ulong(0)
+    down = INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(0, 0, 0, MOUSEEVENTF_LEFTDOWN, 0, ctypes.pointer(extra)))
+    up = INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(0, 0, 0, MOUSEEVENTF_LEFTUP, 0, ctypes.pointer(extra)))
+    user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(INPUT))
+    time.sleep(0.08)
+    step_delay = duration / max(1, steps)
+    for s in range(1, steps + 1):
+        nx = int(round(x1 + (x2 - x1) * (s / steps)))
+        ny = int(round(y1 + (y2 - y1) * (s / steps)))
+        user32.SetCursorPos(nx, ny)
+        time.sleep(step_delay)
+    time.sleep(0.08)
+    user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
+    time.sleep(0.08)
 
 
 def send_scan_key(scan_code: int, hold: float = 0.07):
@@ -647,6 +669,19 @@ def parse_stack_count(ocr_text: str) -> int | None:
     m = re.search(r"(\d{1,3})\s*[|/Il!]\s*(\d{1,3})", ocr_text)
     if m:
         return int(m.group(1))
+    return None
+
+
+def parse_trunk_weight(ocr_text: str) -> tuple[float, float] | None:
+    """Parse car trunk weight like '10 / 10 KG' or '0 / 10 KG' from bottom-right of Dual Inventory."""
+    if not ocr_text:
+        return None
+    m = re.search(r"(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)\s*k?g", ocr_text, re.IGNORECASE)
+    if m:
+        return float(m.group(1)), float(m.group(2))
+    m2 = re.search(r"(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)", ocr_text)
+    if m2:
+        return float(m2.group(1)), float(m2.group(2))
     return None
 
 
@@ -1294,6 +1329,8 @@ class FarmBotHUD:
         self.hunger_thresh_var = tk.IntVar(value=10)
         self.auto_manage_cows_var = tk.BooleanVar(value=False)
         self.min_pet_food_var = tk.IntVar(value=30)
+        self.auto_trunk_var = tk.BooleanVar(value=False)
+        self.trunk_cars_var = tk.IntVar(value=2)
         self.timer_mode_var = tk.BooleanVar(value=False)
         self.timer_min_var = tk.IntVar(value=7)
         self.timer_sec_var = tk.IntVar(value=20)
@@ -1310,10 +1347,14 @@ class FarmBotHUD:
         self.last_inv_guard_ts = 0.0
         self.last_ocr_sync_ts = 0.0
         self._startup_menu_checked = False
+        self.all_trunks_full = False
         self.last_fivem_hwnd = 0
         self._log_lines: list[str] = ["พร้อมทำงาน (คีย์ลัด เริ่ม/หยุด: ปุ่ม End)"]
         self.inv_search_pos: tuple[int, int] = (0, 0)
         self.inv_slot1_pos: tuple[int, int] = (0, 0)
+        self.trunk_car1_pos: tuple[int, int] = (0, 0)
+        self.trunk_left_pos: tuple[int, int] = (0, 0)
+        self.trunk_right_pos: tuple[int, int] = (0, 0)
 
         # Build HUD + Overlays
         self._build_hud()
@@ -1650,6 +1691,51 @@ class FarmBotHUD:
         )
         self.inv_cal_lbl.pack(side="left")
 
+        r2e = tk.Frame(self.drawer, bg="#111827")
+        r2e.pack(fill="x", pady=(0, 6))
+
+        tk.Checkbutton(
+            r2e,
+            text="ฝาก A1 เข้าท้ายรถตู้แดง (E)",
+            variable=self.auto_trunk_var,
+            command=self._save_config,
+            bg="#111827",
+            fg="#f472b6",
+            selectcolor="#0f172a",
+            activebackground="#111827",
+            activeforeground="#f472b6",
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="left")
+
+        tk.Label(r2e, text="รถ:", bg="#111827", fg="#e2e8f0", font=("Segoe UI", 8)).pack(side="left", padx=(6, 2))
+        tk.Spinbox(r2e, from_=1, to=5, width=2, textvariable=self.trunk_cars_var).pack(side="left", padx=(0, 6))
+
+        tk.Button(
+            r2e,
+            text="ตั้งจุดตู้แดง (3 จุด)",
+            font=("Segoe UI", 8),
+            bg="#1e293b",
+            fg="#f472b6",
+            relief="flat",
+            padx=7,
+            pady=2,
+            cursor="hand2",
+            command=self._calibrate_trunk_points,
+        ).pack(side="left", padx=(0, 6))
+
+        tk.Button(
+            r2e,
+            text="ทดสอบฝากท้ายรถ",
+            font=("Segoe UI", 8),
+            bg="#1e293b",
+            fg="#e2e8f0",
+            relief="flat",
+            padx=7,
+            pady=2,
+            cursor="hand2",
+            command=self._test_deposit_trunk_now,
+        ).pack(side="left")
+
         r3 = tk.Frame(self.drawer, bg="#111827")
         r3.pack(fill="x", pady=(0, 6))
 
@@ -1941,6 +2027,181 @@ class FarmBotHUD:
         use_btn_dy = int(fh * 0.023)  # ~25px above center ('ใช้' button in right-click menu)
         return search_pos, slot1_pos, slot_dx, use_btn_dy
 
+    def _calibrate_trunk_points(self):
+        """3-step hover calibration for Red Locker: Car 1 card, Dual-Inv Left Slot 1, Dual-Inv Right Trunk."""
+        def _worker():
+            for sec in (3, 2, 1):
+                self._set_status(f"[1/3] กด E เปิดตู้แดง แล้วเอาเมาส์ชี้ที่ 'การ์ดรถคันที่ 1'... ({sec} วิ)", "#f472b6")
+                time.sleep(1.0)
+            self.trunk_car1_pos = get_cursor_pos()
+            for sec in (4, 3, 2, 1):
+                self._set_status(f"[2/3] คลิกขวา Open Trunk แล้วเอาเมาส์ชี้ 'ช่องไอเทม 1 ฝั่งซ้าย'... ({sec} วิ)", "#f472b6")
+                time.sleep(1.0)
+            self.trunk_left_pos = get_cursor_pos()
+            for sec in (3, 2, 1):
+                self._set_status(f"[3/3] เอาเมาส์ชี้พื้นที่ว่าง 'ฝั่งขวา (ท้ายรถ)'... ({sec} วิ)", "#f472b6")
+                time.sleep(1.0)
+            self.trunk_right_pos = get_cursor_pos()
+            self._save_config()
+            self._set_status(
+                f"บันทึกจุดตู้แดงแล้ว! รถ1={self.trunk_car1_pos}, ซ้าย={self.trunk_left_pos}, ขวา={self.trunk_right_pos}",
+                "#4ade80",
+            )
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _get_trunk_coords(self, fivem_hwnd) -> dict:
+        """Return proportional or calibrated coordinates for Red Locker garage & Dual Trunk UI."""
+        rect = wintypes.RECT()
+        user32.GetWindowRect(fivem_hwnd, ctypes.byref(rect))
+        fw = max(800, rect.right - rect.left)
+        fh = max(600, rect.bottom - rect.top)
+
+        car1 = (
+            self.trunk_car1_pos
+            if self.trunk_car1_pos[0] > 0
+            else (rect.left + int(fw * 0.275), rect.top + int(fh * 0.48))
+        )
+        left_slot1 = (
+            self.trunk_left_pos
+            if self.trunk_left_pos[0] > 0
+            else (rect.left + int(fw * 0.175), rect.top + int(fh * 0.255))
+        )
+        right_drop = (
+            self.trunk_right_pos
+            if self.trunk_right_pos[0] > 0
+            else (rect.left + int(fw * 0.68), rect.top + int(fh * 0.38))
+        )
+        return {
+            "car1": car1,
+            "car_dx": int(fw * 0.175),
+            "open_trunk_dy": int(fh * 0.015),
+            "dual_search": (rect.left + int(fw * 0.90), rect.top + int(fh * 0.105)),
+            "left_slot1": left_slot1,
+            "right_drop": right_drop,
+            "weight_rect": (
+                rect.left + int(fw * 0.87),
+                rect.top + int(fh * 0.89),
+                int(fw * 0.11),
+                int(fh * 0.07),
+            ),
+        }
+
+    def _deposit_a1_to_trunk(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int, a1_count: int = 10) -> bool:
+        """
+        Close Farm (H) -> press E (Red Locker) -> try Car 1..N:
+        Right-click Car -> Open Trunk -> check 'X / 10 KG' -> if space available,
+        search 'A1 Beef' -> drag from left Slot 1 to right Trunk -> confirm Enter -> close & reopen Farm.
+        Returns True if A1 Beef was deposited into a car trunk; False if all trunks are full.
+        """
+        tc = self._get_trunk_coords(fivem_hwnd)
+        num_cars = max(1, int(self.trunk_cars_var.get()))
+        deposited = False
+
+        for car_idx in range(num_cars):
+            if self.stop_event.is_set():
+                break
+            restore_window(fivem_hwnd)
+            time.sleep(0.20)
+            if centers:
+                click_at(centers[0][0], max(40, centers[0][1] - 75), rest_pos=None)
+                time.sleep(0.15)
+
+            # Close Farm menu safely with H if open
+            _sh, parsed_farm = self._detect_farm_panel_state()
+            samples_now = [sample_button_color(x, y) for (x, y) in centers]
+            if parsed_farm is not None or not is_farm_menu_closed(centers, samples_now, box_h):
+                send_scan_key(SCAN_H, hold=0.10)
+                time.sleep(0.55)
+
+            # Open Red Locker (E)
+            self._set_status(f"A1 เต็ม 10 -> กด E เปิดตู้แดงเช็กท้ายรถคันที่ {car_idx + 1}/{num_cars}...", "#f472b6")
+            send_scan_key(SCAN_E, hold=0.10)
+            time.sleep(1.0)
+
+            car_x = tc["car1"][0] + car_idx * tc["car_dx"]
+            car_y = tc["car1"][1]
+            right_click_at(car_x, car_y)
+            time.sleep(0.40)
+            click_at(car_x, car_y - tc["open_trunk_dy"], rest_pos=None)
+            time.sleep(1.10)
+
+            # Check trunk weight at bottom-right ('10 / 10 KG')
+            w_txt = read_text_from_screen(*tc["weight_rect"])
+            weight = parse_trunk_weight(w_txt)
+            if weight is not None:
+                used_kg, max_kg = weight
+                free_kg = max(0.0, max_kg - used_kg)
+                if free_kg < 0.9:
+                    self._set_status(
+                        f"ท้ายรถคันที่ {car_idx + 1} เต็มแล้ว ({used_kg:.0f}/{max_kg:.0f} KG) -> ลองคันถัดไป",
+                        "#fbbf24",
+                    )
+                    send_scan_key(SCAN_ESC)
+                    time.sleep(0.60)
+                    continue
+                move_qty = min(a1_count, max(1, int(free_kg)))
+            else:
+                move_qty = a1_count
+
+            # Search 'A1 Beef' in Dual Inventory top-right Search bar
+            paste_text_at(tc["dual_search"][0], tc["dual_search"][1], "A1 Beef")
+            time.sleep(0.50)
+
+            if has_item_in_slot(tc["left_slot1"][0], tc["left_slot1"][1]):
+                drag_from_to(
+                    tc["left_slot1"][0],
+                    tc["left_slot1"][1],
+                    tc["right_drop"][0],
+                    tc["right_drop"][1],
+                )
+                time.sleep(0.40)
+                # Confirm quantity dialog (if server prompts for amount)
+                set_clipboard_text(str(move_qty))
+                time.sleep(0.05)
+                send_vk_combo(VK_CONTROL, VK_A)
+                send_vk_combo(VK_CONTROL, VK_V)
+                time.sleep(0.10)
+                send_vk_key(VK_RETURN)
+                time.sleep(0.80)
+                deposited = True
+                self._set_status(
+                    f"ฝาก A1 Beef ({move_qty} ชิ้น) เข้าท้ายรถคันที่ {car_idx + 1} เรียบร้อยแล้ว!",
+                    "#4ade80",
+                )
+
+            # Clear search bar & close Dual Inventory
+            paste_text_at(tc["dual_search"][0], tc["dual_search"][1], "")
+            time.sleep(0.15)
+            send_scan_key(SCAN_ESC)
+            time.sleep(0.60)
+            if deposited:
+                break
+
+        if not deposited:
+            self.all_trunks_full = True
+            self._set_status("ท้ายรถทุกคันเต็มแล้ว (10/10 KG) — ไม่สามารถฝาก A1 เพิ่มได้", "#fbbf24")
+
+        # Reopen Farm menu (H)
+        _sh, parsed_farm = self._detect_farm_panel_state()
+        if parsed_farm is None:
+            press_h_and_restore(target_hwnd=fivem_hwnd)
+            time.sleep(1.10)
+        return deposited
+
+    def _test_deposit_trunk_now(self):
+        """Manual 1-click test for Red Locker -> Open Trunk -> Deposit A1 Beef."""
+        def _worker():
+            fivem_hwnd = self.last_fivem_hwnd if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd)) else find_fivem_window()
+            if not fivem_hwnd:
+                self._set_status("ไม่พบหน้าต่าง FiveM สำหรับทดสอบฝากท้ายรถ", "#f87171")
+                return
+            centers = self.overlay.get_screen_centers()
+            box_h = max(24, self.overlay.h - self.overlay.HEADER_H - 5)
+            self._deposit_a1_to_trunk(fivem_hwnd, centers, box_h, a1_count=10)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def _minimize_bot(self):
         if self._bot_minimized:
             return
@@ -2011,6 +2272,7 @@ class FarmBotHUD:
         self.last_cow_check_ts = 0.0
         self._minimized_for_cycle = False
         self._startup_menu_checked = False
+        self.all_trunks_full = False
 
         if self.timer_mode_var.get():
             period = max(5, int(self.timer_min_var.get()) * 60 + int(self.timer_sec_var.get()))
@@ -2466,6 +2728,11 @@ class FarmBotHUD:
             self.next_timer_ts = 0.0
             self.last_ocr_attempt = time.time() - 10.0
             return True
+
+        # Rule 1.5: If A1 Beef >= 10 and Red Locker auto-trunk deposit is enabled, stash A1 into car trunk!
+        if a1_count >= 10 and self.auto_trunk_var.get() and not self.all_trunks_full:
+            if self._deposit_a1_to_trunk(fivem_hwnd, centers, box_h, a1_count=a1_count):
+                a1_count = 0
 
         # Rule 2: A1 Beef < 10 -> buy/raise Charolais
         if a1_count < 10:
@@ -2960,6 +3227,14 @@ class FarmBotHUD:
             "hunger_y": self.hunger_overlay.y,
             "auto_manage_cows": bool(self.auto_manage_cows_var.get()),
             "min_pet_food": int(self.min_pet_food_var.get()),
+            "auto_trunk": bool(self.auto_trunk_var.get()),
+            "trunk_cars": int(self.trunk_cars_var.get()),
+            "trunk_car1_x": self.trunk_car1_pos[0],
+            "trunk_car1_y": self.trunk_car1_pos[1],
+            "trunk_left_x": self.trunk_left_pos[0],
+            "trunk_left_y": self.trunk_left_pos[1],
+            "trunk_right_x": self.trunk_right_pos[0],
+            "trunk_right_y": self.trunk_right_pos[1],
             "inv_search_x": self.inv_search_pos[0],
             "inv_search_y": self.inv_search_pos[1],
             "inv_slot1_x": self.inv_slot1_pos[0],
@@ -3015,6 +3290,16 @@ class FarmBotHUD:
                 self.auto_manage_cows_var.set(bool(data["auto_manage_cows"]))
             if "min_pet_food" in data:
                 self.min_pet_food_var.set(int(data["min_pet_food"]))
+            if "auto_trunk" in data:
+                self.auto_trunk_var.set(bool(data["auto_trunk"]))
+            if "trunk_cars" in data:
+                self.trunk_cars_var.set(int(data["trunk_cars"]))
+            if "trunk_car1_x" in data and "trunk_car1_y" in data:
+                self.trunk_car1_pos = (int(data["trunk_car1_x"]), int(data["trunk_car1_y"]))
+            if "trunk_left_x" in data and "trunk_left_y" in data:
+                self.trunk_left_pos = (int(data["trunk_left_x"]), int(data["trunk_left_y"]))
+            if "trunk_right_x" in data and "trunk_right_y" in data:
+                self.trunk_right_pos = (int(data["trunk_right_x"]), int(data["trunk_right_y"]))
             if "inv_search_x" in data and "inv_search_y" in data:
                 self.inv_search_pos = (int(data["inv_search_x"]), int(data["inv_search_y"]))
             if "inv_slot1_x" in data and "inv_slot1_y" in data:
