@@ -84,7 +84,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.5.8"
+APP_VERSION = "1.5.9"
 BREED_TO_BEEF = {
     "Charolais": "A1",
     "Angus": "A2",
@@ -732,8 +732,8 @@ def read_text_from_screen(x: int, y: int, w: int, h: int, invert: bool = False) 
 
 def parse_stack_count(ocr_text: str) -> int | None:
     """
-    Parse inventory stack counts like '5|10', '30|60', or OCR-merged '5110'/'30160'
-    (Windows OCR frequently reads '|' as '1').
+    Parse inventory stack counts like '5|10', '8|10', '30|60', '8 10', or OCR-merged '8110'/'30160'
+    (Windows OCR frequently reads '|' as '1' or drops it into a space).
     """
     if not ocr_text:
         return None
@@ -741,8 +741,8 @@ def parse_stack_count(ocr_text: str) -> int | None:
     m = re.search(r"(\d{1,3})\s*[|/Il!]\s*(\d{1,3})", ocr_text)
     if m:
         return int(m.group(1))
-    # 2) '|' misread as '1' before known stack caps (10, 60, 100): e.g. '30160' -> 30, '5110' -> 5, '10110' -> 10
-    m2 = re.search(r"(?<!\d)(\d{1,2})1(10|60|100)(?!\d)", ocr_text)
+    # 2) '|' misread as '1' or space before known stack caps (10, 60, 100): e.g. '8110' -> 8, '8 10' -> 8, '30160' -> 30
+    m2 = re.search(r"(?<!\d)(\d{1,2})(?:1|\s+)(10|60|100)(?!\d)", ocr_text)
     if m2:
         return int(m2.group(1))
     return None
@@ -2668,40 +2668,53 @@ class FarmBotHUD:
             self._set_status("เปิดกระเป๋า (T) ไม่ติดสำหรับเช็กวัว", "#f87171")
             return {}, {}, None
 
-        # 1) Check all Beef grades (A1..A5 Beef) in ONE fast inverted row OCR call!
+        # 1) Check all Beef grades (A1..A5 Beef) — per-slot isolated top/bottom strips (~35ms each, no icon noise!)
         beef_counts: dict[str, int] = {}
         paste_text_at(search_pos[0], search_pos[1], "Beef")
         time.sleep(0.25)
-        if has_item_in_slot(slot1_pos[0], slot1_pos[1]):
-            row_txt = read_text_from_screen(slot1_pos[0] - 58, slot1_pos[1] - 72, slot_dx * 5 + 16, 145, invert=True)
-            counts_found = find_all_stack_counts(row_txt)
-            grades_found = [f"A{g}" for g in re.findall(r"A\s*([1-5])", row_txt, re.IGNORECASE)]
-            for g_key, c_val in zip(grades_found, counts_found):
-                beef_counts[g_key] = c_val
+        for i in range(5):
+            if self.stop_event.is_set():
+                break
+            cx = slot1_pos[0] + i * slot_dx
+            cy = slot1_pos[1]
+            if not has_item_in_slot(cx, cy):
+                break
+            top_txt = read_text_from_screen(cx - 52, cy - 66, 104, 38, invert=True)
+            bot_txt = read_text_from_screen(cx - 54, cy + 24, 108, 38, invert=True)
+            m_grade = re.search(r"A\s*([1-5])", bot_txt, re.IGNORECASE)
+            cnt = parse_stack_count(top_txt)
+            if m_grade and cnt is not None:
+                beef_counts[f"A{m_grade.group(1)}"] = cnt
 
-        # 2) Check Pet Food count using inverted top-strip OCR (reads '30|60' -> '30160' -> 30 reliably!)
+        # 2) Check Pet Food count using inverted top-strip OCR (~35ms)
         pet_food_count: int | None = None
         paste_text_at(search_pos[0], search_pos[1], "Pet Food")
         time.sleep(0.22)
         if not has_item_in_slot(slot1_pos[0], slot1_pos[1]):
             pet_food_count = 0
         else:
-            pf_txt = read_text_from_screen(slot1_pos[0] - 54, slot1_pos[1] - 68, 108, 42, invert=True)
+            pf_txt = read_text_from_screen(slot1_pos[0] - 52, slot1_pos[1] - 66, 104, 38, invert=True)
             parsed_pf = parse_stack_count(pf_txt)
             if parsed_pf is not None:
                 pet_food_count = parsed_pf
 
-        # 3) Check all other Cow breeds (Cow Angus, Cow Brahman, ...) in ONE fast inverted row OCR call!
+        # 3) Check all other Cow breeds (Cow Angus, Cow Brahman, ...) — per-slot isolated top/bottom strips (~35ms each)
         other_cows: dict[str, int] = {}
         paste_text_at(search_pos[0], search_pos[1], "Cow")
         time.sleep(0.25)
-        if has_item_in_slot(slot1_pos[0], slot1_pos[1]):
-            cow_txt = read_text_from_screen(slot1_pos[0] - 58, slot1_pos[1] - 72, slot_dx * 5 + 16, 145, invert=True)
-            counts_found = find_all_stack_counts(cow_txt)
-            breeds_found = [b.strip().capitalize() for b in re.findall(r"cow\s+([A-Za-z]+)", cow_txt, re.IGNORECASE)]
-            for b_name, c_val in zip(breeds_found, counts_found):
-                if c_val > 0:
-                    other_cows[b_name] = c_val
+        for i in range(5):
+            if self.stop_event.is_set():
+                break
+            cx = slot1_pos[0] + i * slot_dx
+            cy = slot1_pos[1]
+            if not has_item_in_slot(cx, cy):
+                break
+            top_txt = read_text_from_screen(cx - 52, cy - 66, 104, 38, invert=True)
+            bot_txt = read_text_from_screen(cx - 54, cy + 24, 108, 38, invert=True)
+            m_breed = re.search(r"cow\s+([A-Za-z]+)", bot_txt, re.IGNORECASE)
+            cnt = parse_stack_count(top_txt)
+            if m_breed and cnt is not None and cnt > 0:
+                other_cows[m_breed.group(1).strip().capitalize()] = cnt
 
         # Clear search bar before closing inventory
         if self._is_inventory_open(fivem_hwnd):
