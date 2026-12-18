@@ -99,7 +99,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.1.1"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 BREED_TO_BEEF = {
@@ -406,13 +406,13 @@ def double_click_at(x: int, y: int, rest_pos: tuple[int, int] | None = None):
     )
 
     user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(INPUT))
-    time.sleep(0.035)
+    time.sleep(0.05)
     user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
-    time.sleep(0.075)
+    time.sleep(0.085)
     user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(INPUT))
-    time.sleep(0.035)
+    time.sleep(0.05)
     user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
-    time.sleep(0.12)
+    time.sleep(0.14)
 
     if rest_pos is not None:
         user32.SetCursorPos(int(rest_pos[0]), int(rest_pos[1]))
@@ -599,12 +599,12 @@ def click_all_and_restore(
 
     if not was_in_fivem and target_hwnd:
         focus_window(target_hwnd)
-        time.sleep(0.08)
+        time.sleep(0.12)
         # Wake up FiveM NUI focus on a harmless spot above the buttons so the
-        # very first real button click is never swallowed as a focus-only click!
+        # very first real button click (#5) is never swallowed as a focus-only click!
         wake_x, wake_y = rest_pos if rest_pos else (points[0][0], points[0][1] - 90)
         click_at(wake_x, wake_y, rest_pos=None)
-        time.sleep(0.15)
+        time.sleep(0.18)
 
     # Reverse order (right-to-left: #5 -> #4 -> #3 -> #2 -> #1) so when a harvested
     # animal disappears and remaining cards shift left, none of them get skipped!
@@ -615,7 +615,8 @@ def click_all_and_restore(
             time.sleep(click_delay)
 
     if not was_in_fivem:
-        time.sleep(0.06)
+        # Hold focus briefly so FiveM NUI finishes processing the last button click (#1)
+        time.sleep(0.22)
         user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
         if prev_hwnd:
             focus_window(prev_hwnd)
@@ -710,8 +711,8 @@ def classify_button(
     if g >= r + 25 and g >= b + 20 and g >= 80:
         return ("เก็บเกี่ยว", True, "#22c55e")
 
-    # 1.5) Red dead-cow button ('เก็บซาก')
-    if r >= 150 and r >= g + 50 and r >= b + 50:
+    # 1.5) Red dead-cow button ('เก็บซาก') — strictly crimson red (low G & B) so orange 'ให้อาหาร' never matches!
+    if r >= 150 and g <= 85 and b <= 85 and r >= g + 85:
         return ("เก็บซาก", True, "#ef4444")
 
     # 2) Active colored/bright button (e.g. ให้อาหาร)
@@ -1147,6 +1148,34 @@ def has_item_in_slot(cx: int, cy: int) -> bool:
                     top_white += 1
         for dy in range(16, 62, 2):
             for dx in range(-32, 33, 2):
+                cref = gdi32.GetPixel(hdc, int(cx + dx), int(cy + dy))
+                if cref == -1 or cref == 0xFFFFFFFF:
+                    continue
+                if (cref & 0xFF) > 175 and ((cref >> 8) & 0xFF) > 175 and ((cref >> 16) & 0xFF) > 175:
+                    bot_white += 1
+    finally:
+        user32.ReleaseDC(0, hdc)
+    return top_white >= 2 and bot_white >= 3
+
+
+def has_item_in_hotbar_slot(cx: int, cy: int) -> bool:
+    """
+    Tight pixel check strictly inside one 86px-tall WAVEVY Hotbar slot (dy -40..-16 and +16..+40)
+    so an empty Slot 1 never accidentally sees Slot 2's top stack count!
+    """
+    hdc = user32.GetDC(0)
+    top_white = 0
+    bot_white = 0
+    try:
+        for dy in range(-40, -16, 2):
+            for dx in range(-22, 23, 2):
+                cref = gdi32.GetPixel(hdc, int(cx + dx), int(cy + dy))
+                if cref == -1 or cref == 0xFFFFFFFF:
+                    continue
+                if (cref & 0xFF) > 175 and ((cref >> 8) & 0xFF) > 175 and ((cref >> 16) & 0xFF) > 175:
+                    top_white += 1
+        for dy in range(16, 42, 2):
+            for dx in range(-30, 31, 2):
                 cref = gdi32.GetPixel(hdc, int(cx + dx), int(cy + dy))
                 if cref == -1 or cref == 0xFFFFFFFF:
                     continue
@@ -2563,7 +2592,9 @@ class FarmBotHUD:
             ),
         }
 
-    def _deposit_a1_to_trunk(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int, a1_count: int = 10) -> bool:
+    def _deposit_a1_to_trunk(
+        self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int, a1_count: int = 10, manual_test: bool = False
+    ) -> bool:
         """
         Close Farm (H) -> press E (Red Locker) -> try Car 1..N:
         Right-click Car -> Open Trunk -> check 'X / 10 KG' -> if space available,
@@ -2575,7 +2606,7 @@ class FarmBotHUD:
         deposited = False
 
         for car_idx in range(num_cars):
-            if self.stop_event.is_set():
+            if not manual_test and self.stop_event.is_set():
                 break
             restore_window(fivem_hwnd)
             time.sleep(0.20)
@@ -2701,7 +2732,7 @@ class FarmBotHUD:
                 return
             centers = self.overlay.get_screen_centers()
             box_h = max(24, self.overlay.h - self.overlay.HEADER_H - 5)
-            self._deposit_a1_to_trunk(fivem_hwnd, centers, box_h, a1_count=10)
+            self._deposit_a1_to_trunk(fivem_hwnd, centers, box_h, a1_count=10, manual_test=True)
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -2952,7 +2983,14 @@ class FarmBotHUD:
                 press_h_and_restore(target_hwnd=fivem_hwnd)
                 time.sleep(1.10)
 
-    def _auto_eat_food(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int, reopen_farm: bool = True) -> bool:
+    def _auto_eat_food(
+        self,
+        fivem_hwnd,
+        centers: list[tuple[int, int]],
+        box_h: int,
+        reopen_farm: bool = True,
+        manual_test: bool = False,
+    ) -> bool:
         """
         Close Farm UI ('×') -> open Inventory (T) -> double-click Hotbar Slot 1 -> 2 -> 3
           Slot 1 = ข้าวยำ | Slot 2 = ข้าวหน้าปลาซาบะ | Slot 3 = ข้าวหน้าเนื้อทะเล
@@ -2964,6 +3002,15 @@ class FarmBotHUD:
         prev_title = get_window_title(prev_hwnd).lower()
         was_in_fivem = "fivem" in prev_title
 
+        def _is_aborted() -> bool:
+            return (not manual_test) and self.stop_event.is_set()
+
+        def _wait(sec: float) -> bool:
+            if manual_test:
+                time.sleep(sec)
+                return False
+            return self.stop_event.wait(sec)
+
         rx, ry, rw, rh = self.hunger_overlay.get_scan_rect()
         before_hunger = read_hunger_arc_percent(rx, ry, rw, rh)
         thresh = int(self.hunger_thresh_var.get())
@@ -2971,7 +3018,7 @@ class FarmBotHUD:
         self._set_status("กำลังปิดเมนูเลี้ยง -> เปิดกระเป๋า (T) ดับเบิลคลิกฮอทคีย์กินข้าว...", "#f97316")
         if not self._open_inventory_clean(fivem_hwnd, centers, box_h):
             self._set_status("เปิดกระเป๋า (T) ไม่ติด — แนะนำกด 'ตั้งจุดกินข้าว (× + ฮอทคีย์ 1)'", "#f87171")
-            if reopen_farm and not self.stop_event.is_set():
+            if reopen_farm and not _is_aborted():
                 _sh, parsed_farm = self._detect_farm_panel_state()
                 if parsed_farm is None:
                     press_h_and_restore(target_hwnd=fivem_hwnd)
@@ -2988,12 +3035,12 @@ class FarmBotHUD:
         ate = False
         tried_any = False
         for slot_idx, label in hotbar_slots:
-            if self.stop_event.is_set():
+            if _is_aborted():
                 break
             hx = hb1_x
             hy = hb1_y + slot_idx * hotbar_dy
-            # Skip empty Hotbar slots instantly (e.g. empty Slot 1 has no white stack/name text)
-            if not has_item_in_slot(hx, hy):
+            # Skip empty Hotbar slots strictly inside this 86px slot card
+            if not has_item_in_hotbar_slot(hx, hy):
                 continue
 
             tried_any = True
@@ -3002,9 +3049,9 @@ class FarmBotHUD:
 
             # Poll hunger up to 3.2s so we finish as soon as hunger rises
             deadline = time.time() + 3.2
-            if self.stop_event.wait(1.0):
+            if _wait(1.0):
                 break
-            while time.time() < deadline and not self.stop_event.is_set():
+            while time.time() < deadline and not _is_aborted():
                 after_hunger = read_hunger_arc_percent(rx, ry, rw, rh)
                 if after_hunger is not None:
                     self.root.after(0, lambda v=after_hunger: self.hunger_overlay.set_value(v))
@@ -3017,7 +3064,7 @@ class FarmBotHUD:
                         self.last_eat_ts = time.time()
                         self._set_status(f"กินข้าวจาก {label} สำเร็จ! (หิว {after_hunger}%)", "#4ade80")
                         break
-                if self.stop_event.wait(0.55):
+                if _wait(0.55):
                     break
 
             if ate:
@@ -3058,7 +3105,7 @@ class FarmBotHUD:
                 return
             centers = self.overlay.get_screen_centers()
             box_h = max(24, self.overlay.h - self.overlay.HEADER_H - 5)
-            self._auto_eat_food(fivem_hwnd, centers, box_h, reopen_farm=True)
+            self._auto_eat_food(fivem_hwnd, centers, box_h, reopen_farm=True, manual_test=True)
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -3795,6 +3842,23 @@ class FarmBotHUD:
                             rest_pos=rest_pos,
                             target_hwnd=target_hwnd,
                         )
+                        # Verify after 0.38s: if any edge slot (#1 or #5) stayed colored, retry immediately!
+                        if not self.stop_event.wait(0.38):
+                            recheck_pts = [
+                                pt
+                                for (idx, pt, _lb, _col) in to_click
+                                if classify_button(
+                                    sample_button_color(pt[0], pt[1]),
+                                    self.base_colors[idx] if idx < len(self.base_colors) else (28, 35, 48),
+                                    sensitivity,
+                                )[1]
+                            ]
+                            if recheck_pts:
+                                click_all_and_restore(
+                                    recheck_pts,
+                                    rest_pos=rest_pos,
+                                    target_hwnd=target_hwnd,
+                                )
                         done_ts = time.time()
                         for idx, _pt, _lb, _col in to_click:
                             self.last_click_times[idx] = done_ts
