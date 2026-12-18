@@ -84,7 +84,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.5.7"
+APP_VERSION = "1.5.8"
 BREED_TO_BEEF = {
     "Charolais": "A1",
     "Angus": "A2",
@@ -636,41 +636,98 @@ def classify_button(
     return ("กำลังโต", False, "#475569")
 
 
+class PersistentOCRWorker:
+    """
+    Keeps ONE persistent hidden PowerShell WinRT OCR process alive so every OCR call
+    completes in ~30-150ms instead of ~2,000ms cold PowerShell startup!
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen | None = None
+
+    def _ensure_started(self) -> bool:
+        if not os.path.exists(OCR_SCRIPT_PATH):
+            return False
+        if self._proc is not None and self._proc.poll() is None:
+            return True
+        self.stop()
+        try:
+            proc = subprocess.Popen(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    OCR_SCRIPT_PATH,
+                    "-Server",
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="ignore",
+                bufsize=1,
+                creationflags=CREATE_NO_WINDOW,
+            )
+            ready = proc.stdout.readline() if proc.stdout else ""
+            if "___OCR_READY___" in ready:
+                self._proc = proc
+                return True
+            proc.terminate()
+        except Exception:
+            pass
+        return False
+
+    def recognize(self, x: int, y: int, w: int, h: int, invert: bool = False) -> str:
+        if w < 20 or h < 10:
+            return ""
+        with self._lock:
+            if not self._ensure_started() or not self._proc or not self._proc.stdin or not self._proc.stdout:
+                return ""
+            try:
+                inv_int = 1 if invert else 0
+                self._proc.stdin.write(f"{int(x)} {int(y)} {int(w)} {int(h)} {inv_int}\n")
+                self._proc.stdin.flush()
+                lines: list[str] = []
+                while True:
+                    line = self._proc.stdout.readline()
+                    if not line:
+                        # Worker crashed; restart on next call
+                        self.stop()
+                        break
+                    stripped = line.rstrip("\r\n")
+                    if stripped == "___OCR_DONE___":
+                        break
+                    lines.append(stripped)
+                return " ".join(lines).strip()
+            except Exception:
+                self.stop()
+                return ""
+
+    def stop(self):
+        if self._proc is not None:
+            try:
+                if self._proc.stdin:
+                    self._proc.stdin.write("QUIT\n")
+                    self._proc.stdin.flush()
+            except Exception:
+                pass
+            try:
+                self._proc.terminate()
+            except Exception:
+                pass
+            self._proc = None
+
+
+_OCR_WORKER = PersistentOCRWorker()
+
+
 def read_text_from_screen(x: int, y: int, w: int, h: int, invert: bool = False) -> str:
-    """Capture a screen rectangle and recognize text using Windows built-in OCR."""
-    if not os.path.exists(OCR_SCRIPT_PATH) or w < 20 or h < 10:
-        return ""
-    try:
-        cmd = [
-            "powershell",
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            OCR_SCRIPT_PATH,
-            "-X",
-            str(int(x)),
-            "-Y",
-            str(int(y)),
-            "-W",
-            str(int(w)),
-            "-H",
-            str(int(h)),
-        ]
-        if invert:
-            cmd.append("-Invert")
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="ignore",
-            timeout=8,
-            creationflags=CREATE_NO_WINDOW,
-        )
-        return (proc.stdout or "").strip()
-    except Exception:
-        return ""
+    """Capture a screen rectangle and recognize text using the persistent Windows OCR worker (~40ms)."""
+    return _OCR_WORKER.recognize(x, y, w, h, invert=invert)
 
 
 def parse_stack_count(ocr_text: str) -> int | None:
@@ -1421,6 +1478,8 @@ class FarmBotHUD:
 
         self._load_config()
         self._position_hud()
+        # Pre-warm persistent OCR engine in background so first scan is instant
+        threading.Thread(target=_OCR_WORKER._ensure_started, daemon=True).start()
         self.root.after(80, self._poll_hotkey)
 
     def _build_hud(self):
@@ -3458,6 +3517,7 @@ class FarmBotHUD:
 
     def _on_close(self):
         self.stop_event.set()
+        _OCR_WORKER.stop()
         self._save_config()
         self.root.destroy()
 
