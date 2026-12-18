@@ -84,7 +84,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.5.9"
+APP_VERSION = "1.5.10"
 BREED_TO_BEEF = {
     "Charolais": "A1",
     "Angus": "A2",
@@ -2398,7 +2398,8 @@ class FarmBotHUD:
             period = max(5, int(self.timer_min_var.get()) * 60 + int(self.timer_sec_var.get()))
             self.next_timer_ts = time.time() + period
         elif self.auto_ocr_var.get():
-            self._trigger_ocr_async()
+            # Let _bot_loop open Farm (H) first if closed, then trigger OCR immediately without lock contention
+            self.last_ocr_attempt = 0.0
 
         self.start_btn.config(text="⏹ หยุดบอท", bg="#dc2626", activebackground="#b91c1c")
         self.dot_label.config(fg="#22c55e")
@@ -3203,23 +3204,28 @@ class FarmBotHUD:
                     self.stop_event.wait(0.5)
                     continue
 
-                # Sample buttons first so we can check if the Farm menu is open or closed
-                if self._close_stuck_inventory_if_open(target_hwnd):
-                    self.stop_event.wait(0.5)
-                    continue
-
-                # On first start, verify Farm UI is actually open via 'สัตว์ X/5'; if not, press H immediately
+                # On first start, check fast 1ms pixel state FIRST so H opens IMMEDIATELY (no OCR wait!)
                 if not self._startup_menu_checked:
                     self._startup_menu_checked = True
-                    _sh, parsed_start = self._detect_farm_panel_state()
-                    if parsed_start is None and self.auto_open_h_var.get():
+                    start_samples = [sample_button_color(x, y) for (x, y) in centers]
+                    if self.auto_open_h_var.get() and is_farm_menu_closed(centers, start_samples, box_h):
                         self.last_h_press_ts = now
+                        self._set_status("เริ่มบอทแต่เมนูปิดอยู่ -> กด H เปิดเมนูทันที!", "#4ade80")
+                        press_h_and_restore(target_hwnd=target_hwnd)
+                        if self.auto_ocr_var.get():
+                            self.next_timer_ts = 0.0
+                            self.last_ocr_attempt = 0.0
+                        if self.stop_event.wait(0.85):
+                            break
+                    _sh, parsed_start = self._detect_farm_panel_state()
+                    if parsed_start is None and self.auto_open_h_var.get() and (time.time() - self.last_h_press_ts) >= 2.0:
+                        self.last_h_press_ts = time.time()
                         self._set_status("เริ่มบอทแต่ยังไม่พบหน้าต่างเลี้ยงสัตว์ -> กด H เปิดเมนูให้แล้ว!", "#4ade80")
                         press_h_and_restore(target_hwnd=target_hwnd)
                         if self.auto_ocr_var.get():
                             self.next_timer_ts = 0.0
-                            self.last_ocr_attempt = time.time() - 10.0
-                        if self.stop_event.wait(1.2):
+                            self.last_ocr_attempt = 0.0
+                        if self.stop_event.wait(0.95):
                             break
                         _sh, parsed_start = self._detect_farm_panel_state()
                     # Only buy/place cows on startup when farm is completely empty (0/5)
@@ -3228,16 +3234,21 @@ class FarmBotHUD:
                             self._manage_cows_if_needed(target_hwnd, centers, box_h, force=True)
                             if self.stop_event.is_set() or not self.running:
                                 break
-                            self.stop_event.wait(0.8)
+                            self.stop_event.wait(0.6)
                             continue
-                        elif parsed_start[0] == 0:
+                        else:
                             # Even if full inventory cow manager is off, buy Charolais on empty 0/5 farm startup
                             self._set_status("คอกว่าง 0/5 ตอนเริ่มบอท -> กำลังซื้อ Charolais ให้ 5 ตัว...", "#4ade80")
                             self._select_breed_and_place(target_hwnd, "Charolais", parsed_start[1], is_shrunk=True)
                             self.next_timer_ts = 0.0
-                            self.last_ocr_attempt = time.time() - 10.0
-                            self.stop_event.wait(0.8)
+                            self.last_ocr_attempt = 0.0
+                            self.stop_event.wait(0.6)
                             continue
+
+                # Sample buttons & check if inventory was left open
+                if self._close_stuck_inventory_if_open(target_hwnd):
+                    self.stop_event.wait(0.5)
+                    continue
 
                 samples = [sample_button_color(x, y) for (x, y) in centers]
 
