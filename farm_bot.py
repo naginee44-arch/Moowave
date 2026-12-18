@@ -98,7 +98,9 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.0.2"
+DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
+DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 BREED_TO_BEEF = {
     "Charolais": "A1",
     "Angus": "A2",
@@ -1289,7 +1291,7 @@ class TargetOverlay:
             "prev_btn": (int(self.x + 0.018 * w), ctrl_y),
             "next_btn": (int(self.x + 0.245 * w), ctrl_y),
             "buy_btn": (int(self.x + 0.308 * w), ctrl_y),
-            "close_btn": (int(self.x + 0.983 * w), int(panel_top + 0.025 * w)),
+            "close_btn": (int(self.x + 0.983 * w), int(panel_top + (0.024 if shrunk else 0.036) * w)),
             "breed_rect": (
                 int(self.x + 0.090 * w),
                 int(ctrl_y - 0.036 * w),
@@ -1594,9 +1596,9 @@ class FarmBotHUD:
         self.trunk_car1_pos: tuple[int, int] = (0, 0)
         self.trunk_left_pos: tuple[int, int] = (0, 0)
         self.trunk_right_pos: tuple[int, int] = (0, 0)
-        # FiveM-window-relative ratios (auto-follow FiveM window move/resize/relaunch!)
-        self.ov_rel: tuple[float, float, float, float] | None = None
-        self.hunger_rel: tuple[float, float] | None = None
+        # FiveM-window-relative ratios (built-in WAVEVY defaults -> zero setup needed!)
+        self.ov_rel: tuple[float, float, float, float] | None = DEFAULT_OV_REL
+        self.hunger_rel: tuple[float, float] | None = DEFAULT_HUNGER_REL
         self.inv_search_rel: tuple[float, float] | None = None
         self.inv_slot1_rel: tuple[float, float] | None = None
         self.trunk_car1_rel: tuple[float, float] | None = None
@@ -2726,22 +2728,26 @@ class FarmBotHUD:
 
     def _close_farm_menu_safely(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int):
         """
-        Close WAVEVY FARM UI by clicking its top-right '×' button (works 100% inside NUI
-        and NEVER opens the GTA Pause Map, unlike ESC).
+        Close WAVEVY FARM UI by waking FiveM NUI focus and clicking its top-right '×' button
+        (works 100% inside NUI and NEVER opens the GTA Pause Map, unlike ESC).
         """
         is_shrunk, parsed_farm = self._detect_farm_panel_state()
         samples_now = [sample_button_color(x, y) for (x, y) in centers]
         if parsed_farm is None and is_farm_menu_closed(centers, samples_now, box_h):
             return
+        # Wake FiveM NUI focus first so the '×' click is never swallowed as a focus-only click
+        if centers:
+            click_at(centers[0][0], max(40, centers[0][1] - 75), rest_pos=None)
+            time.sleep(0.15)
         ctrl = self.overlay.get_farm_controls(shrunk=is_shrunk)
         click_at(ctrl["close_btn"][0], ctrl["close_btn"][1], rest_pos=None)
-        time.sleep(0.30)
+        time.sleep(0.35)
         # If still open (e.g. tall vs shrunk mismatch), try the alternate '×' position
         samples_after = [sample_button_color(x, y) for (x, y) in centers]
         if not is_farm_menu_closed(centers, samples_after, box_h):
             alt_ctrl = self.overlay.get_farm_controls(shrunk=not is_shrunk)
             click_at(alt_ctrl["close_btn"][0], alt_ctrl["close_btn"][1], rest_pos=None)
-            time.sleep(0.30)
+            time.sleep(0.35)
 
     def _open_inventory_clean(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int) -> bool:
         """
