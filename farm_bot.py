@@ -99,7 +99,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.1.4"
+APP_VERSION = "2.1.5"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 BREED_TO_BEEF = {
@@ -584,7 +584,7 @@ def click_all_and_restore(
     points: list[tuple[int, int]],
     rest_pos: tuple[int, int] | None = None,
     target_hwnd=0,
-    click_delay: float = 0.35,
+    click_delay: float = 0.20,
 ):
     """
     Click a list of points (right-to-left so disappearing/shifting cards are never skipped)
@@ -717,7 +717,7 @@ def classify_button(
 
     # 2) Active colored/bright button (e.g. ให้อาหาร)
     # Ignore dark muted gray-navy variations of 'กำลังโต' (low saturation & dark)
-    if diff >= sensitivity and (saturation >= 42 or brightness >= 115):
+    if diff >= sensitivity and (saturation >= 35 or brightness >= 105):
         return ("ให้อาหาร", True, "#f59e0b")
 
     return ("กำลังโต", False, "#475569")
@@ -3789,40 +3789,11 @@ class FarmBotHUD:
                             self.stop_event.wait(0.6)
                             continue
 
-                # Sample buttons & check if inventory was left open
-                if self._close_stuck_inventory_if_open(target_hwnd):
-                    self.stop_event.wait(0.5)
-                    continue
-
+                # Sample all 5 buttons FIRST (1ms) — if ANY button changed color while screen is open,
+                # click IMMEDIATELY without letting inventory/menu-closed checks delay or block it!
                 samples = [sample_button_color(x, y) for (x, y) in centers]
 
-                if is_farm_menu_closed(centers, samples, box_h):
-                    self.closed_streak += 1
-                    for i in range(len(samples)):
-                        self.root.after(
-                            0, lambda idx=i: self.overlay.set_slot_visual(idx, "เมนูปิด", "#fbbf24")
-                        )
-                    if (
-                        self.auto_open_h_var.get()
-                        and self.closed_streak >= 2
-                        and (now - self.last_h_press_ts) >= 5.0
-                    ):
-                        self.last_h_press_ts = now
-                        self.closed_streak = 0
-                        self._set_status("พบว่าเมนูเลี้ยงสัตว์ปิดอยู่ -> กด H เปิดเมนูให้แล้ว!", "#4ade80")
-                        press_h_and_restore(target_hwnd=target_hwnd)
-                        # After opening menu, trigger fresh OCR read
-                        if self.auto_ocr_var.get():
-                            self.next_timer_ts = 0.0
-                            self.last_ocr_attempt = time.time() - 10.0
-                        self.stop_event.wait(1.2)
-                        continue
-                    self.stop_event.wait(0.5)
-                    continue
-                else:
-                    self.closed_streak = 0
-
-                # --- 1) PRIORITY #1: Button Color Detection (ถ้าสีปุ่มเปลี่ยน ให้สัตว์กิน/เก็บเกี่ยวทันที ไม่รอเวลา!) ---
+                # --- 1) PRIORITY #1: Instant Button Color Detection (เปิดจออยู่ + สีปุ่มเปลี่ยน -> กดทันที!) ---
                 any_color_ready = False
                 if color_mode:
                     to_click: list[tuple[int, tuple[int, int], str, str]] = []
@@ -3858,45 +3829,79 @@ class FarmBotHUD:
                             )
 
                     if to_click and not self.stop_event.is_set():
-                        click_all_and_restore(
-                            [pt for (_i, pt, _lb, _col) in to_click],
-                            rest_pos=rest_pos,
-                            target_hwnd=target_hwnd,
+                        # Guard: don't click if Farm menu is actually closed (e.g. bright ground/grass)
+                        if not is_farm_menu_closed(centers, samples, box_h):
+                            self.closed_streak = 0
+                            click_all_and_restore(
+                                [pt for (_i, pt, _lb, _col) in to_click],
+                                rest_pos=rest_pos,
+                                target_hwnd=target_hwnd,
+                            )
+                            # Verify after 0.30s: if any edge slot (#1 or #5) stayed colored, retry immediately!
+                            if not self.stop_event.wait(0.30):
+                                recheck_pts = [
+                                    pt
+                                    for (idx, pt, _lb, _col) in to_click
+                                    if classify_button(
+                                        sample_button_color(pt[0], pt[1]),
+                                        self.base_colors[idx] if idx < len(self.base_colors) else (28, 35, 48),
+                                        sensitivity,
+                                    )[1]
+                                ]
+                                if recheck_pts:
+                                    click_all_and_restore(
+                                        recheck_pts,
+                                        rest_pos=rest_pos,
+                                        target_hwnd=target_hwnd,
+                                    )
+                            done_ts = time.time()
+                            for idx, _pt, _lb, _col in to_click:
+                                self.last_click_times[idx] = done_ts
+                            self.click_count += len(to_click)
+                            slots_str = ", ".join(f"#{idx + 1}" for (idx, _pt, _lb, _col) in to_click)
+                            first_label = to_click[0][2]
+                            first_color = to_click[0][3]
+                            self._set_status(f"กดช่อง {slots_str} ({first_label}) แล้ว!", first_color)
+                            if auto_ocr:
+                                self.last_ocr_sync_ts = 0.0
+                                self.next_timer_ts = 0.0
+                                self.last_ocr_attempt = time.time() - 2.0
+                            if self.auto_manage_cows_var.get() and any(lb == "เก็บเกี่ยว" for (_i, _pt, lb, _col) in to_click):
+                                if not self.stop_event.wait(1.0):
+                                    self._manage_cows_if_needed(target_hwnd, centers, box_h, force=True)
+                            self.stop_event.wait(0.18)
+                            continue
+
+                # Check if inventory was left open or Farm menu closed (only when no buttons were clicked above)
+                if self._close_stuck_inventory_if_open(target_hwnd):
+                    self.stop_event.wait(0.4)
+                    continue
+
+                if is_farm_menu_closed(centers, samples, box_h):
+                    self.closed_streak += 1
+                    for i in range(len(samples)):
+                        self.root.after(
+                            0, lambda idx=i: self.overlay.set_slot_visual(idx, "เมนูปิด", "#fbbf24")
                         )
-                        # Verify after 0.38s: if any edge slot (#1 or #5) stayed colored, retry immediately!
-                        if not self.stop_event.wait(0.38):
-                            recheck_pts = [
-                                pt
-                                for (idx, pt, _lb, _col) in to_click
-                                if classify_button(
-                                    sample_button_color(pt[0], pt[1]),
-                                    self.base_colors[idx] if idx < len(self.base_colors) else (28, 35, 48),
-                                    sensitivity,
-                                )[1]
-                            ]
-                            if recheck_pts:
-                                click_all_and_restore(
-                                    recheck_pts,
-                                    rest_pos=rest_pos,
-                                    target_hwnd=target_hwnd,
-                                )
-                        done_ts = time.time()
-                        for idx, _pt, _lb, _col in to_click:
-                            self.last_click_times[idx] = done_ts
-                        self.click_count += len(to_click)
-                        slots_str = ", ".join(f"#{idx + 1}" for (idx, _pt, _lb, _col) in to_click)
-                        first_label = to_click[0][2]
-                        first_color = to_click[0][3]
-                        self._set_status(f"กดช่อง {slots_str} ({first_label}) แล้ว!", first_color)
-                        if auto_ocr:
-                            self.last_ocr_sync_ts = 0.0
+                    if (
+                        self.auto_open_h_var.get()
+                        and self.closed_streak >= 2
+                        and (now - self.last_h_press_ts) >= 5.0
+                    ):
+                        self.last_h_press_ts = now
+                        self.closed_streak = 0
+                        self._set_status("พบว่าเมนูเลี้ยงสัตว์ปิดอยู่ -> กด H เปิดเมนูให้แล้ว!", "#4ade80")
+                        press_h_and_restore(target_hwnd=target_hwnd)
+                        # After opening menu, trigger fresh OCR read
+                        if self.auto_ocr_var.get():
                             self.next_timer_ts = 0.0
-                            self.last_ocr_attempt = time.time() - 2.0
-                        if self.auto_manage_cows_var.get() and any(lb == "เก็บเกี่ยว" for (_i, _pt, lb, _col) in to_click):
-                            if not self.stop_event.wait(1.0):
-                                self._manage_cows_if_needed(target_hwnd, centers, box_h, force=True)
-                        self.stop_event.wait(0.45)
+                            self.last_ocr_attempt = time.time() - 10.0
+                        self.stop_event.wait(1.2)
                         continue
+                    self.stop_event.wait(0.35)
+                    continue
+                else:
+                    self.closed_streak = 0
 
                 # Auto-minimize FiveM + bot ONLY when NO buttons are ready AND timer > 30s
                 if (
@@ -3981,7 +3986,7 @@ class FarmBotHUD:
                 else:
                     self._update_timer_badge("")
 
-                self.stop_event.wait(0.45)
+                self.stop_event.wait(0.15)
             except Exception as exc:
                 self._set_status(f"Error: {exc}", "#f87171")
                 self.stop_event.wait(1.0)
