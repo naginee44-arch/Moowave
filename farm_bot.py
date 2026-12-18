@@ -84,7 +84,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.5.10"
+APP_VERSION = "1.6.0"
 BREED_TO_BEEF = {
     "Charolais": "A1",
     "Angus": "A2",
@@ -214,6 +214,23 @@ def is_window_minimized(hwnd) -> bool:
         return bool(user32.IsIconic(hwnd))
     except Exception:
         return False
+
+
+def get_window_rect(hwnd) -> tuple[int, int, int, int] | None:
+    """Return (left, top, width, height) for a visible, non-minimized window, else None."""
+    if not hwnd or not user32.IsWindow(hwnd) or is_window_minimized(hwnd):
+        return None
+    try:
+        rect = wintypes.RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return None
+        w = rect.right - rect.left
+        h = rect.bottom - rect.top
+        if w < 400 or h < 300:
+            return None
+        return (int(rect.left), int(rect.top), int(w), int(h))
+    except Exception:
+        return None
 
 
 def minimize_window(hwnd):
@@ -1469,11 +1486,20 @@ class FarmBotHUD:
         self.trunk_car1_pos: tuple[int, int] = (0, 0)
         self.trunk_left_pos: tuple[int, int] = (0, 0)
         self.trunk_right_pos: tuple[int, int] = (0, 0)
+        # FiveM-window-relative ratios (auto-follow FiveM window move/resize/relaunch!)
+        self.ov_rel: tuple[float, float, float, float] | None = None
+        self.hunger_rel: tuple[float, float] | None = None
+        self.inv_search_rel: tuple[float, float] | None = None
+        self.inv_slot1_rel: tuple[float, float] | None = None
+        self.trunk_car1_rel: tuple[float, float] | None = None
+        self.trunk_left_rel: tuple[float, float] | None = None
+        self.trunk_right_rel: tuple[float, float] | None = None
+        self._last_fivem_rect: tuple[int, int, int, int] | None = None
 
         # Build HUD + Overlays
         self._build_hud()
         self.overlay = TargetOverlay(self.root, self._on_overlay_moved)
-        self.hunger_overlay = HungerOverlay(self.root, self._save_config)
+        self.hunger_overlay = HungerOverlay(self.root, self._on_hunger_moved)
         self.root.bind("<Map>", self._on_root_map)
 
         self._load_config()
@@ -1481,6 +1507,7 @@ class FarmBotHUD:
         # Pre-warm persistent OCR engine in background so first scan is instant
         threading.Thread(target=_OCR_WORKER._ensure_started, daemon=True).start()
         self.root.after(80, self._poll_hotkey)
+        self.root.after(500, self._poll_fivem_anchor)
 
     def _build_hud(self):
         bg = "#0b1120"
@@ -1956,11 +1983,71 @@ class FarmBotHUD:
         self.base_colors.clear()
         self._save_config()
 
+    def _get_current_fivem_rect(self) -> tuple[int, int, int, int] | None:
+        hwnd = self.last_fivem_hwnd if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd)) else find_fivem_window()
+        if hwnd:
+            self.last_fivem_hwnd = hwnd
+        return get_window_rect(hwnd)
+
+    def _capture_overlay_rel(self):
+        frect = self._get_current_fivem_rect()
+        if not frect:
+            return
+        fx, fy, fw, fh = frect
+        self.ov_rel = (
+            (self.overlay.x - fx) / fw,
+            (self.overlay.y - fy) / fh,
+            self.overlay.w / fw,
+            self.overlay.h / fh,
+        )
+        self._last_fivem_rect = frect
+
+    def _capture_hunger_rel(self):
+        frect = self._get_current_fivem_rect()
+        if not frect:
+            return
+        fx, fy, fw, fh = frect
+        self.hunger_rel = (
+            (self.hunger_overlay.x - fx) / fw,
+            (self.hunger_overlay.y - fy) / fh,
+        )
+
+    def _poll_fivem_anchor(self):
+        """Auto-snap 5-slot overlay & hunger overlay to follow FiveM window if moved/resized/reopened."""
+        try:
+            if not self._bot_minimized and not self.overlay._drag_mode:
+                frect = self._get_current_fivem_rect()
+                if frect and frect != self._last_fivem_rect:
+                    fx, fy, fw, fh = frect
+                    self._last_fivem_rect = frect
+                    if self.ov_rel is not None:
+                        rx, ry, rw, rh = self.ov_rel
+                        self.overlay.set_geometry(
+                            int(round(fx + rx * fw)),
+                            int(round(fy + ry * fh)),
+                            int(round(rw * fw)),
+                            int(round(rh * fh)),
+                        )
+                    if self.hunger_rel is not None:
+                        hx, hy = self.hunger_rel
+                        self.hunger_overlay.set_geometry(
+                            int(round(fx + hx * fw)),
+                            int(round(fy + hy * fh)),
+                        )
+        except Exception:
+            pass
+        self.root.after(800, self._poll_fivem_anchor)
+
     def _on_overlay_moved(self):
         # Clear cached colors when moved so next start samples fresh colors at new spot
         self.base_colors.clear()
+        self._capture_overlay_rel()
         self._save_config()
-        self._set_status("อัปเดตตำแหน่งกรอบแล้ว — กด ▶ เริ่มบอท ได้เลย", "#38bdf8")
+        self._set_status("อัปเดตตำแหน่งกรอบแล้ว (ผูกตามหน้าต่าง FiveM อัตโนมัติ)", "#38bdf8")
+
+    def _on_hunger_moved(self):
+        self._capture_hunger_rel()
+        self._save_config()
 
     # -----------------------------------------------------------------------
     # Lock / Calibration / Test
@@ -2115,23 +2202,37 @@ class FarmBotHUD:
                 self._set_status(f"[2/2] เอาเมาส์ชี้ตรงกลางไอเทมช่องแรก (ซ้ายบน)... ({sec} วิ)", "#22d3ee")
                 time.sleep(1.0)
             self.inv_slot1_pos = get_cursor_pos()
+            frect = self._get_current_fivem_rect()
+            if frect:
+                fx, fy, fw, fh = frect
+                self.inv_search_rel = ((self.inv_search_pos[0] - fx) / fw, (self.inv_search_pos[1] - fy) / fh)
+                self.inv_slot1_rel = ((self.inv_slot1_pos[0] - fx) / fw, (self.inv_slot1_pos[1] - fy) / fh)
             self._save_config()
             self.root.after(0, self._update_inv_cal_label)
             self._set_status(
-                f"บันทึกจุดกระเป๋าแล้ว! Search={self.inv_search_pos}, ช่อง 1={self.inv_slot1_pos}",
+                f"บันทึกจุดกระเป๋าแล้ว (ผูกตามหน้าต่าง FiveM)! Search={self.inv_search_pos}, ช่อง 1={self.inv_slot1_pos}",
                 "#4ade80",
             )
 
         threading.Thread(target=_worker, daemon=True).start()
 
     def _get_inv_coords(self, fivem_hwnd) -> tuple[tuple[int, int], tuple[int, int], int, int]:
-        """Return (search_pos, slot1_pos, slot_dx, use_btn_dy) for Wavevy Inventory."""
+        """Return (search_pos, slot1_pos, slot_dx, use_btn_dy) anchored to FiveM's live window rect."""
         rect = wintypes.RECT()
         user32.GetWindowRect(fivem_hwnd, ctypes.byref(rect))
         fw = max(800, rect.right - rect.left)
         fh = max(600, rect.bottom - rect.top)
 
-        if self.inv_search_pos[0] > 0 and self.inv_slot1_pos[0] > 0:
+        if self.inv_search_rel is not None and self.inv_slot1_rel is not None:
+            search_pos = (
+                rect.left + int(round(self.inv_search_rel[0] * fw)),
+                rect.top + int(round(self.inv_search_rel[1] * fh)),
+            )
+            slot1_pos = (
+                rect.left + int(round(self.inv_slot1_rel[0] * fw)),
+                rect.top + int(round(self.inv_slot1_rel[1] * fh)),
+            )
+        elif self.inv_search_pos[0] > 0 and self.inv_slot1_pos[0] > 0:
             search_pos = self.inv_search_pos
             slot1_pos = self.inv_slot1_pos
         else:
@@ -2158,36 +2259,47 @@ class FarmBotHUD:
                 self._set_status(f"[3/3] เอาเมาส์ชี้พื้นที่ว่าง 'ฝั่งขวา (ท้ายรถ)'... ({sec} วิ)", "#f472b6")
                 time.sleep(1.0)
             self.trunk_right_pos = get_cursor_pos()
+            frect = self._get_current_fivem_rect()
+            if frect:
+                fx, fy, fw, fh = frect
+                self.trunk_car1_rel = ((self.trunk_car1_pos[0] - fx) / fw, (self.trunk_car1_pos[1] - fy) / fh)
+                self.trunk_left_rel = ((self.trunk_left_pos[0] - fx) / fw, (self.trunk_left_pos[1] - fy) / fh)
+                self.trunk_right_rel = ((self.trunk_right_pos[0] - fx) / fw, (self.trunk_right_pos[1] - fy) / fh)
             self._save_config()
             self._set_status(
-                f"บันทึกจุดตู้แดงแล้ว! รถ1={self.trunk_car1_pos}, ซ้าย={self.trunk_left_pos}, ขวา={self.trunk_right_pos}",
+                f"บันทึกจุดตู้แดงแล้ว (ผูกตามหน้าต่าง FiveM)! รถ1={self.trunk_car1_pos}",
                 "#4ade80",
             )
 
         threading.Thread(target=_worker, daemon=True).start()
 
     def _get_trunk_coords(self, fivem_hwnd) -> dict:
-        """Return proportional or calibrated coordinates for Red Locker garage & Dual Trunk UI."""
+        """Return FiveM-anchored coordinates for Red Locker garage & Dual Trunk UI."""
         rect = wintypes.RECT()
         user32.GetWindowRect(fivem_hwnd, ctypes.byref(rect))
         fw = max(800, rect.right - rect.left)
         fh = max(600, rect.bottom - rect.top)
 
-        car1 = (
-            self.trunk_car1_pos
-            if self.trunk_car1_pos[0] > 0
-            else (rect.left + int(fw * 0.275), rect.top + int(fh * 0.48))
-        )
-        left_slot1 = (
-            self.trunk_left_pos
-            if self.trunk_left_pos[0] > 0
-            else (rect.left + int(fw * 0.175), rect.top + int(fh * 0.255))
-        )
-        right_drop = (
-            self.trunk_right_pos
-            if self.trunk_right_pos[0] > 0
-            else (rect.left + int(fw * 0.68), rect.top + int(fh * 0.38))
-        )
+        if self.trunk_car1_rel is not None:
+            car1 = (rect.left + int(round(self.trunk_car1_rel[0] * fw)), rect.top + int(round(self.trunk_car1_rel[1] * fh)))
+        elif self.trunk_car1_pos[0] > 0:
+            car1 = self.trunk_car1_pos
+        else:
+            car1 = (rect.left + int(fw * 0.275), rect.top + int(fh * 0.48))
+
+        if self.trunk_left_rel is not None:
+            left_slot1 = (rect.left + int(round(self.trunk_left_rel[0] * fw)), rect.top + int(round(self.trunk_left_rel[1] * fh)))
+        elif self.trunk_left_pos[0] > 0:
+            left_slot1 = self.trunk_left_pos
+        else:
+            left_slot1 = (rect.left + int(fw * 0.175), rect.top + int(fh * 0.255))
+
+        if self.trunk_right_rel is not None:
+            right_drop = (rect.left + int(round(self.trunk_right_rel[0] * fw)), rect.top + int(round(self.trunk_right_rel[1] * fh)))
+        elif self.trunk_right_pos[0] > 0:
+            right_drop = self.trunk_right_pos
+        else:
+            right_drop = (rect.left + int(fw * 0.68), rect.top + int(fh * 0.38))
         return {
             "car1": car1,
             "car_dx": int(fw * 0.175),
@@ -3462,6 +3574,13 @@ class FarmBotHUD:
             "inv_search_y": self.inv_search_pos[1],
             "inv_slot1_x": self.inv_slot1_pos[0],
             "inv_slot1_y": self.inv_slot1_pos[1],
+            "ov_rel": list(self.ov_rel) if self.ov_rel is not None else None,
+            "hunger_rel": list(self.hunger_rel) if self.hunger_rel is not None else None,
+            "inv_search_rel": list(self.inv_search_rel) if self.inv_search_rel is not None else None,
+            "inv_slot1_rel": list(self.inv_slot1_rel) if self.inv_slot1_rel is not None else None,
+            "trunk_car1_rel": list(self.trunk_car1_rel) if self.trunk_car1_rel is not None else None,
+            "trunk_left_rel": list(self.trunk_left_rel) if self.trunk_left_rel is not None else None,
+            "trunk_right_rel": list(self.trunk_right_rel) if self.trunk_right_rel is not None else None,
             "timer_mode": bool(self.timer_mode_var.get()),
             "timer_min": int(self.timer_min_var.get()),
             "timer_sec": int(self.timer_sec_var.get()),
@@ -3527,6 +3646,20 @@ class FarmBotHUD:
                 self.inv_search_pos = (int(data["inv_search_x"]), int(data["inv_search_y"]))
             if "inv_slot1_x" in data and "inv_slot1_y" in data:
                 self.inv_slot1_pos = (int(data["inv_slot1_x"]), int(data["inv_slot1_y"]))
+            if data.get("ov_rel") and len(data["ov_rel"]) == 4:
+                self.ov_rel = tuple(float(v) for v in data["ov_rel"])  # type: ignore[assignment]
+            if data.get("hunger_rel") and len(data["hunger_rel"]) == 2:
+                self.hunger_rel = tuple(float(v) for v in data["hunger_rel"])  # type: ignore[assignment]
+            if data.get("inv_search_rel") and len(data["inv_search_rel"]) == 2:
+                self.inv_search_rel = tuple(float(v) for v in data["inv_search_rel"])  # type: ignore[assignment]
+            if data.get("inv_slot1_rel") and len(data["inv_slot1_rel"]) == 2:
+                self.inv_slot1_rel = tuple(float(v) for v in data["inv_slot1_rel"])  # type: ignore[assignment]
+            if data.get("trunk_car1_rel") and len(data["trunk_car1_rel"]) == 2:
+                self.trunk_car1_rel = tuple(float(v) for v in data["trunk_car1_rel"])  # type: ignore[assignment]
+            if data.get("trunk_left_rel") and len(data["trunk_left_rel"]) == 2:
+                self.trunk_left_rel = tuple(float(v) for v in data["trunk_left_rel"])  # type: ignore[assignment]
+            if data.get("trunk_right_rel") and len(data["trunk_right_rel"]) == 2:
+                self.trunk_right_rel = tuple(float(v) for v in data["trunk_right_rel"])  # type: ignore[assignment]
             self._update_inv_cal_label()
             if "timer_mode" in data:
                 self.timer_mode_var.set(bool(data["timer_mode"]))
