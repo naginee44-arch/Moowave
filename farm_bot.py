@@ -98,7 +98,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.0.1"
 BREED_TO_BEEF = {
     "Charolais": "A1",
     "Angus": "A2",
@@ -2820,7 +2820,12 @@ class FarmBotHUD:
             after_hunger = read_hunger_arc_percent(rx, ry, rw, rh) if self.auto_eat_var.get() else None
             if after_hunger is not None:
                 self.root.after(0, lambda v=after_hunger: self.hunger_overlay.set_value(v))
-                if (after_hunger > thresh + 8) or (before_hunger is not None and after_hunger >= before_hunger + 6):
+                # Require hunger to ACTUALLY rise (+5%+) compared to before_hunger (so testing at 45% won't stop on empty slot 1!)
+                if before_hunger is not None:
+                    rose = (after_hunger >= before_hunger + 5) or (before_hunger >= 95 and after_hunger >= 95)
+                else:
+                    rose = after_hunger > thresh + 8
+                if rose:
                     ate = True
                     self.last_eat_ts = time.time()
                     self._set_status(f"กินข้าวจาก {label} สำเร็จ! (หิว {after_hunger}%)", "#4ade80")
