@@ -84,7 +84,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.5.1"
+APP_VERSION = "1.5.2"
 BREED_TO_BEEF = {
     "Charolais": "A1",
     "Angus": "A2",
@@ -870,31 +870,31 @@ def is_car_ready(car_x: int, car_y: int) -> bool:
 def has_item_in_slot(cx: int, cy: int) -> bool:
     """
     Fast, zero-false-positive pixel check (~2ms) to verify whether an inventory slot at (cx, cy)
-    contains a real item card by checking pure-white text pixels in BOTH the top stack-count area
-    (e.g. '6|10') and bottom item-name area (e.g. 'ข้าวหน้า...').
-    Immune to bright/colored 3D scenery visible through semi-transparent empty slots.
+    contains a real item card by checking white text pixels in BOTH the top stack-count band
+    (e.g. '6|10') and bottom item-name band (e.g. 'ข้าวหน้า...').
+    Wide vertical tolerance (-58..-18 and +18..+62) works even if Slot 1 calibration is slightly off-center.
     """
     hdc = user32.GetDC(0)
     top_white = 0
     bot_white = 0
     try:
-        for dy in range(-48, -26, 2):
-            for dx in range(-18, 19, 2):
+        for dy in range(-58, -16, 2):
+            for dx in range(-22, 23, 2):
                 cref = gdi32.GetPixel(hdc, int(cx + dx), int(cy + dy))
                 if cref == -1 or cref == 0xFFFFFFFF:
                     continue
-                if (cref & 0xFF) > 195 and ((cref >> 8) & 0xFF) > 195 and ((cref >> 16) & 0xFF) > 195:
+                if (cref & 0xFF) > 175 and ((cref >> 8) & 0xFF) > 175 and ((cref >> 16) & 0xFF) > 175:
                     top_white += 1
-        for dy in range(24, 50, 2):
-            for dx in range(-28, 29, 2):
+        for dy in range(16, 62, 2):
+            for dx in range(-32, 33, 2):
                 cref = gdi32.GetPixel(hdc, int(cx + dx), int(cy + dy))
                 if cref == -1 or cref == 0xFFFFFFFF:
                     continue
-                if (cref & 0xFF) > 195 and ((cref >> 8) & 0xFF) > 195 and ((cref >> 16) & 0xFF) > 195:
+                if (cref & 0xFF) > 175 and ((cref >> 8) & 0xFF) > 175 and ((cref >> 16) & 0xFF) > 175:
                     bot_white += 1
     finally:
         user32.ReleaseDC(0, hdc)
-    return top_white >= 3 and bot_white >= 6
+    return top_white >= 2 and bot_white >= 3
 
 
 def pick_smart_timer_seconds(timers: list[int]) -> int:
