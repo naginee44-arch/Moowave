@@ -99,7 +99,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.1.1"
+APP_VERSION = "2.1.2"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 BREED_TO_BEEF = {
@@ -1669,6 +1669,7 @@ class FarmBotHUD:
         self.last_inv_guard_ts = 0.0
         self.last_ocr_sync_ts = 0.0
         self._startup_menu_checked = False
+        self._manual_action_active = False
         self.all_trunks_full = False
         self.last_fivem_hwnd = 0
         self._log_lines: list[str] = ["พร้อมทำงาน (คีย์ลัด เริ่ม/หยุด: ปุ่ม End)"]
@@ -2407,31 +2408,35 @@ class FarmBotHUD:
     def _calibrate_eat_points(self):
         """2-step hover calibration for Auto-Eat: Farm '×' close button + Inventory Hotbar Slot 1."""
         def _worker():
-            for sec in (3, 2, 1):
+            self._manual_action_active = True
+            try:
+                for sec in (3, 2, 1):
+                    self._set_status(
+                        f"[1/2] เปิดเมนูเลี้ยงสัตว์ (H) แล้วเอาเมาส์ชี้ตรงปุ่ม '×' มุมขวาบน... ({sec} วิ)",
+                        "#fb923c",
+                    )
+                    time.sleep(1.0)
+                self.farm_close_pos = get_cursor_pos()
+                for sec in (4, 3, 2, 1):
+                    self._set_status(
+                        f"[2/2] ปิด H แล้วกด T เปิดกระเป๋า เอาเมาส์ชี้ตรงกลาง 'ช่องฮอทคีย์ 1' ฝั่งซ้าย... ({sec} วิ)",
+                        "#fb923c",
+                    )
+                    time.sleep(1.0)
+                self.hotbar1_pos = get_cursor_pos()
+                frect = self._get_current_fivem_rect()
+                if frect:
+                    fx, fy, fw, fh = frect
+                    self.farm_close_rel = ((self.farm_close_pos[0] - fx) / fw, (self.farm_close_pos[1] - fy) / fh)
+                    self.hotbar1_rel = ((self.hotbar1_pos[0] - fx) / fw, (self.hotbar1_pos[1] - fy) / fh)
+                self._save_config()
+                self.root.after(0, self._update_inv_cal_label)
                 self._set_status(
-                    f"[1/2] เปิดเมนูเลี้ยงสัตว์ (H) แล้วเอาเมาส์ชี้ตรงปุ่ม '×' มุมขวาบน... ({sec} วิ)",
-                    "#fb923c",
+                    f"บันทึกจุดกินข้าวแล้ว! ปุ่ม ×={self.farm_close_pos}, ฮอทคีย์ 1={self.hotbar1_pos}",
+                    "#4ade80",
                 )
-                time.sleep(1.0)
-            self.farm_close_pos = get_cursor_pos()
-            for sec in (4, 3, 2, 1):
-                self._set_status(
-                    f"[2/2] ปิด H แล้วกด T เปิดกระเป๋า เอาเมาส์ชี้ตรงกลาง 'ช่องฮอทคีย์ 1' ฝั่งซ้าย... ({sec} วิ)",
-                    "#fb923c",
-                )
-                time.sleep(1.0)
-            self.hotbar1_pos = get_cursor_pos()
-            frect = self._get_current_fivem_rect()
-            if frect:
-                fx, fy, fw, fh = frect
-                self.farm_close_rel = ((self.farm_close_pos[0] - fx) / fw, (self.farm_close_pos[1] - fy) / fh)
-                self.hotbar1_rel = ((self.hotbar1_pos[0] - fx) / fw, (self.hotbar1_pos[1] - fy) / fh)
-            self._save_config()
-            self.root.after(0, self._update_inv_cal_label)
-            self._set_status(
-                f"บันทึกจุดกินข้าวแล้ว! ปุ่ม ×={self.farm_close_pos}, ฮอทคีย์ 1={self.hotbar1_pos}",
-                "#4ade80",
-            )
+            finally:
+                self._manual_action_active = False
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -2471,25 +2476,29 @@ class FarmBotHUD:
     def _calibrate_inventory_points(self):
         """2-step 3s hover calibration for Wavevy Inventory Search bar & Slot 1."""
         def _worker():
-            for sec in (3, 2, 1):
-                self._set_status(f"[1/2] เปิดกระเป๋า (T) แล้วเอาเมาส์ชี้ที่ช่อง Search... ({sec} วิ)", "#22d3ee")
-                time.sleep(1.0)
-            self.inv_search_pos = get_cursor_pos()
-            for sec in (3, 2, 1):
-                self._set_status(f"[2/2] เอาเมาส์ชี้ตรงกลางไอเทมช่องแรก (ซ้ายบน)... ({sec} วิ)", "#22d3ee")
-                time.sleep(1.0)
-            self.inv_slot1_pos = get_cursor_pos()
-            frect = self._get_current_fivem_rect()
-            if frect:
-                fx, fy, fw, fh = frect
-                self.inv_search_rel = ((self.inv_search_pos[0] - fx) / fw, (self.inv_search_pos[1] - fy) / fh)
-                self.inv_slot1_rel = ((self.inv_slot1_pos[0] - fx) / fw, (self.inv_slot1_pos[1] - fy) / fh)
-            self._save_config()
-            self.root.after(0, self._update_inv_cal_label)
-            self._set_status(
-                f"บันทึกจุดกระเป๋าแล้ว (ผูกตามหน้าต่าง FiveM)! Search={self.inv_search_pos}, ช่อง 1={self.inv_slot1_pos}",
-                "#4ade80",
-            )
+            self._manual_action_active = True
+            try:
+                for sec in (3, 2, 1):
+                    self._set_status(f"[1/2] เปิดกระเป๋า (T) แล้วเอาเมาส์ชี้ที่ช่อง Search... ({sec} วิ)", "#22d3ee")
+                    time.sleep(1.0)
+                self.inv_search_pos = get_cursor_pos()
+                for sec in (3, 2, 1):
+                    self._set_status(f"[2/2] เอาเมาส์ชี้ตรงกลางไอเทมช่องแรก (ซ้ายบน)... ({sec} วิ)", "#22d3ee")
+                    time.sleep(1.0)
+                self.inv_slot1_pos = get_cursor_pos()
+                frect = self._get_current_fivem_rect()
+                if frect:
+                    fx, fy, fw, fh = frect
+                    self.inv_search_rel = ((self.inv_search_pos[0] - fx) / fw, (self.inv_search_pos[1] - fy) / fh)
+                    self.inv_slot1_rel = ((self.inv_slot1_pos[0] - fx) / fw, (self.inv_slot1_pos[1] - fy) / fh)
+                self._save_config()
+                self.root.after(0, self._update_inv_cal_label)
+                self._set_status(
+                    f"บันทึกจุดกระเป๋าแล้ว (ผูกตามหน้าต่าง FiveM)! Search={self.inv_search_pos}, ช่อง 1={self.inv_slot1_pos}",
+                    "#4ade80",
+                )
+            finally:
+                self._manual_action_active = False
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -2524,29 +2533,33 @@ class FarmBotHUD:
     def _calibrate_trunk_points(self):
         """3-step hover calibration for Red Locker: Car 1 card, Dual-Inv Left Slot 1, Dual-Inv Right Trunk."""
         def _worker():
-            for sec in (3, 2, 1):
-                self._set_status(f"[1/3] กด E เปิดตู้แดง แล้วเอาเมาส์ชี้ที่ 'การ์ดรถคันที่ 1'... ({sec} วิ)", "#f472b6")
-                time.sleep(1.0)
-            self.trunk_car1_pos = get_cursor_pos()
-            for sec in (4, 3, 2, 1):
-                self._set_status(f"[2/3] คลิกขวา Open Trunk แล้วเอาเมาส์ชี้ 'ช่องไอเทม 1 ฝั่งซ้าย'... ({sec} วิ)", "#f472b6")
-                time.sleep(1.0)
-            self.trunk_left_pos = get_cursor_pos()
-            for sec in (3, 2, 1):
-                self._set_status(f"[3/3] เอาเมาส์ชี้พื้นที่ว่าง 'ฝั่งขวา (ท้ายรถ)'... ({sec} วิ)", "#f472b6")
-                time.sleep(1.0)
-            self.trunk_right_pos = get_cursor_pos()
-            frect = self._get_current_fivem_rect()
-            if frect:
-                fx, fy, fw, fh = frect
-                self.trunk_car1_rel = ((self.trunk_car1_pos[0] - fx) / fw, (self.trunk_car1_pos[1] - fy) / fh)
-                self.trunk_left_rel = ((self.trunk_left_pos[0] - fx) / fw, (self.trunk_left_pos[1] - fy) / fh)
-                self.trunk_right_rel = ((self.trunk_right_pos[0] - fx) / fw, (self.trunk_right_pos[1] - fy) / fh)
-            self._save_config()
-            self._set_status(
-                f"บันทึกจุดตู้แดงแล้ว (ผูกตามหน้าต่าง FiveM)! รถ1={self.trunk_car1_pos}",
-                "#4ade80",
-            )
+            self._manual_action_active = True
+            try:
+                for sec in (3, 2, 1):
+                    self._set_status(f"[1/3] กด E เปิดตู้แดง แล้วเอาเมาส์ชี้ที่ 'การ์ดรถคันที่ 1'... ({sec} วิ)", "#f472b6")
+                    time.sleep(1.0)
+                self.trunk_car1_pos = get_cursor_pos()
+                for sec in (4, 3, 2, 1):
+                    self._set_status(f"[2/3] คลิกขวา Open Trunk แล้วเอาเมาส์ชี้ 'ช่องไอเทม 1 ฝั่งซ้าย'... ({sec} วิ)", "#f472b6")
+                    time.sleep(1.0)
+                self.trunk_left_pos = get_cursor_pos()
+                for sec in (3, 2, 1):
+                    self._set_status(f"[3/3] เอาเมาส์ชี้พื้นที่ว่าง 'ฝั่งขวา (ท้ายรถ)'... ({sec} วิ)", "#f472b6")
+                    time.sleep(1.0)
+                self.trunk_right_pos = get_cursor_pos()
+                frect = self._get_current_fivem_rect()
+                if frect:
+                    fx, fy, fw, fh = frect
+                    self.trunk_car1_rel = ((self.trunk_car1_pos[0] - fx) / fw, (self.trunk_car1_pos[1] - fy) / fh)
+                    self.trunk_left_rel = ((self.trunk_left_pos[0] - fx) / fw, (self.trunk_left_pos[1] - fy) / fh)
+                    self.trunk_right_rel = ((self.trunk_right_pos[0] - fx) / fw, (self.trunk_right_pos[1] - fy) / fh)
+                self._save_config()
+                self._set_status(
+                    f"บันทึกจุดตู้แดงแล้ว (ผูกตามหน้าต่าง FiveM)! รถ1={self.trunk_car1_pos}",
+                    "#4ade80",
+                )
+            finally:
+                self._manual_action_active = False
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -2726,13 +2739,17 @@ class FarmBotHUD:
     def _test_deposit_trunk_now(self):
         """Manual 1-click test for Red Locker -> Open Trunk -> Deposit A1 Beef."""
         def _worker():
-            fivem_hwnd = self.last_fivem_hwnd if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd)) else find_fivem_window()
-            if not fivem_hwnd:
-                self._set_status("ไม่พบหน้าต่าง FiveM สำหรับทดสอบฝากท้ายรถ", "#f87171")
-                return
-            centers = self.overlay.get_screen_centers()
-            box_h = max(24, self.overlay.h - self.overlay.HEADER_H - 5)
-            self._deposit_a1_to_trunk(fivem_hwnd, centers, box_h, a1_count=10, manual_test=True)
+            self._manual_action_active = True
+            try:
+                fivem_hwnd = self.last_fivem_hwnd if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd)) else find_fivem_window()
+                if not fivem_hwnd:
+                    self._set_status("ไม่พบหน้าต่าง FiveM สำหรับทดสอบฝากท้ายรถ", "#f87171")
+                    return
+                centers = self.overlay.get_screen_centers()
+                box_h = max(24, self.overlay.h - self.overlay.HEADER_H - 5)
+                self._deposit_a1_to_trunk(fivem_hwnd, centers, box_h, a1_count=10, manual_test=True)
+            finally:
+                self._manual_action_active = False
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -2806,6 +2823,7 @@ class FarmBotHUD:
         self.last_cow_check_ts = 0.0
         self._minimized_for_cycle = False
         self._startup_menu_checked = False
+        self._manual_action_active = False
         self.all_trunks_full = False
 
         if self.timer_mode_var.get():
@@ -3099,13 +3117,17 @@ class FarmBotHUD:
     def _test_eat_now(self):
         """Manual 1-click test for auto-eat flow."""
         def _worker():
-            fivem_hwnd = self.last_fivem_hwnd if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd)) else find_fivem_window()
-            if not fivem_hwnd:
-                self._set_status("ไม่พบหน้าต่าง FiveM สำหรับทดสอบกินข้าว", "#f87171")
-                return
-            centers = self.overlay.get_screen_centers()
-            box_h = max(24, self.overlay.h - self.overlay.HEADER_H - 5)
-            self._auto_eat_food(fivem_hwnd, centers, box_h, reopen_farm=True, manual_test=True)
+            self._manual_action_active = True
+            try:
+                fivem_hwnd = self.last_fivem_hwnd if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd)) else find_fivem_window()
+                if not fivem_hwnd:
+                    self._set_status("ไม่พบหน้าต่าง FiveM สำหรับทดสอบกินข้าว", "#f87171")
+                    return
+                centers = self.overlay.get_screen_centers()
+                box_h = max(24, self.overlay.h - self.overlay.HEADER_H - 5)
+                self._auto_eat_food(fivem_hwnd, centers, box_h, reopen_farm=True, manual_test=True)
+            finally:
+                self._manual_action_active = False
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -3671,6 +3693,9 @@ class FarmBotHUD:
     def _bot_loop(self):
         while not self.stop_event.is_set():
             try:
+                if self._manual_action_active:
+                    self.stop_event.wait(0.4)
+                    continue
                 pause_unfocused = bool(self.pause_unfocused_var.get())
                 color_mode = bool(self.color_mode_var.get())
                 auto_ocr = bool(self.auto_ocr_var.get())
