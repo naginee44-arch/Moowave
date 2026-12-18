@@ -84,7 +84,12 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.4.3"
+APP_VERSION = "1.5.0"
+BREED_TO_BEEF = {
+    "Charolais": "A1",
+    "Angus": "A2",
+    "Brahman": "A3",
+}
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = sys._MEIPASS  # type: ignore[attr-defined]
@@ -2540,28 +2545,35 @@ class FarmBotHUD:
 
     def _scan_inventory_cows(
         self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int
-    ) -> tuple[int, dict[str, int], int | None]:
+    ) -> tuple[dict[str, int], dict[str, int], int | None]:
         """
-        Close Farm menu -> open Inventory (T) -> read A1 Beef, Pet Food & other Cow breeds ->
+        Close Farm menu -> open Inventory (T) -> read A1..A5 Beef, Pet Food & other Cow breeds ->
         close Inventory -> reopen Farm menu.
-        Returns (a1_beef_count, {breed_name: count}, pet_food_count_or_None).
+        Returns (beef_counts {'A1': n, 'A2': n, ...}, {breed_name: count}, pet_food_count_or_None).
         """
         search_pos, slot1_pos, slot_dx, _use_btn_dy = self._get_inv_coords(fivem_hwnd)
-        self._set_status("กำลังเปิดกระเป๋าเช็ก A1 Beef, Pet Food และวัวสายพันธุ์อื่น...", "#22d3ee")
+        self._set_status("กำลังเปิดกระเป๋าเช็กเนื้อ A1-A5, Pet Food และวัวสายพันธุ์อื่น...", "#22d3ee")
 
         if not self._open_inventory_clean(fivem_hwnd, centers, box_h):
             self._set_status("เปิดกระเป๋า (T) ไม่ติดสำหรับเช็กวัว", "#f87171")
-            return 0, {}, None
+            return {}, {}, None
 
-        # 1) Check A1 Beef
-        a1_count = 0
-        paste_text_at(search_pos[0], search_pos[1], "A1 Beef")
-        time.sleep(0.35)
-        a1_txt = read_text_from_screen(slot1_pos[0] - 58, slot1_pos[1] - 72, 118, 145)
-        if "a1" in a1_txt.lower() or "beef" in a1_txt.lower():
-            parsed = parse_stack_count(a1_txt)
-            if parsed is not None:
-                a1_count = parsed
+        # 1) Check all Beef grades (A1 Beef, A2 Beef, A3 Beef, A4 Beef, A5 Beef) in one search
+        beef_counts: dict[str, int] = {}
+        paste_text_at(search_pos[0], search_pos[1], "Beef")
+        time.sleep(0.40)
+        for i in range(5):
+            if self.stop_event.is_set():
+                break
+            cx = slot1_pos[0] + i * slot_dx
+            cy = slot1_pos[1]
+            if not has_item_in_slot(cx, cy):
+                break
+            txt = read_text_from_screen(cx - 56, cy - 72, 114, 145)
+            m_grade = re.search(r"A\s*([1-5])", txt, re.IGNORECASE)
+            cnt = parse_stack_count(txt)
+            if m_grade and cnt is not None:
+                beef_counts[f"A{m_grade.group(1)}"] = cnt
 
         # 2) Check Pet Food count
         pet_food_count: int | None = None
@@ -2575,26 +2587,32 @@ class FarmBotHUD:
             if parsed_pf is not None:
                 pet_food_count = parsed_pf
 
-        # 3) Check other Cow breeds (Cow Angus, Cow Brahman, etc.)
+        # 3) Check other Cow breeds (Cow Angus, Cow Brahman, and higher breeds)
         other_cows: dict[str, int] = {}
         paste_text_at(search_pos[0], search_pos[1], "Cow")
-        time.sleep(0.35)
-        for i in range(4):
+        time.sleep(0.40)
+        for i in range(5):
             if self.stop_event.is_set():
                 break
             cx = slot1_pos[0] + i * slot_dx
             cy = slot1_pos[1]
+            if not has_item_in_slot(cx, cy):
+                break
             txt = read_text_from_screen(cx - 56, cy - 72, 114, 145)
             if not txt:
-                break
+                continue
             m_breed = re.search(r"cow\s+([A-Za-z]+)", txt, re.IGNORECASE)
             cnt = parse_stack_count(txt)
             if m_breed and cnt is not None and cnt > 0:
                 breed = m_breed.group(1).strip().capitalize()
                 other_cows[breed] = cnt
 
+        # Clear search bar before closing inventory
+        if self._is_inventory_open(fivem_hwnd):
+            paste_text_at(search_pos[0], search_pos[1], "")
+            time.sleep(0.15)
         self._close_inventory_and_reopen_farm(fivem_hwnd, reopen_farm=True)
-        return a1_count, other_cows, pet_food_count
+        return beef_counts, other_cows, pet_food_count
 
     def _detect_farm_panel_state(self) -> tuple[bool, tuple[int, int] | None]:
         """
@@ -2727,12 +2745,13 @@ class FarmBotHUD:
             return False
         empty_slots = max_animals
 
-        a1_count, other_cows, pet_food_count = self._scan_inventory_cows(fivem_hwnd, centers, box_h)
-        total_other = sum(other_cows.values())
+        beef_counts, other_cows, pet_food_count = self._scan_inventory_cows(fivem_hwnd, centers, box_h)
+        a1_count = beef_counts.get("A1", 0)
+        beef_summary = " ".join(f"{k}:{v}" for k, v in sorted(beef_counts.items())) or "A1:0"
         other_summary = ", ".join(f"{k}:{v}" for k, v in other_cows.items()) or "ไม่มี"
         pf_str = f"{pet_food_count}/60" if pet_food_count is not None else "?"
         self._set_status(
-            f"เช็กกระเป๋า: A1={a1_count}/10 | PetFood={pf_str} | อื่นๆ({total_other}): {other_summary}",
+            f"กระเป๋า: {beef_summary} | PetFood={pf_str} | วัวอื่น: {other_summary}",
             "#22d3ee",
         )
 
@@ -2743,56 +2762,38 @@ class FarmBotHUD:
                 winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
             except Exception:
                 pass
-            if cur_animals == 0:
-                msg = (
-                    f"Pet Food เหลือ {pet_food_count} ถุง (น้อยกว่า {min_pf})\n"
-                    f"บอทงดซื้อวัวและหยุดทำงานแล้ว (คอกว่าง 0/{max_animals} เดินออกไปซื้ออาหารสัตว์ได้เลย)"
-                )
-                self._set_status(f"⚠ Pet Food เหลือ {pet_food_count} (<{min_pf}) — หยุดบอทอัตโนมัติ!", "#f87171")
-                self.root.after(0, self.stop_bot)
-                self.root.after(150, lambda m=msg: messagebox.showwarning(f"{APP_NAME} — แจ้งเตือนอาหารสัตว์", m))
-                return True
-            else:
-                self._set_status(
-                    f"⚠ Pet Food เหลือ {pet_food_count} (<{min_pf}) — งดลงวัวเพิ่ม รอเก็บเกี่ยวที่เหลือ {cur_animals} ตัว",
-                    "#fbbf24",
-                )
-                return False
-
-        # Rule 1: Any single other breed > 5 -> prioritize raising it first
-        over5 = [(b, c) for b, c in other_cows.items() if c > 5]
-        if over5:
-            over5.sort(key=lambda x: x[1], reverse=True)
-            breed, avail = over5[0]
-            to_place = min(empty_slots, avail)
-            self._set_status(f"วัว {breed} มี {avail} ตัว (>5) -> เลี้ยง {breed} ก่อน ({to_place} ตัว)", "#22d3ee")
-            self._select_breed_and_place(fivem_hwnd, breed, to_place, is_shrunk=is_shrunk)
-            self.next_timer_ts = 0.0
-            self.last_ocr_attempt = time.time() - 10.0
+            msg = (
+                f"Pet Food เหลือ {pet_food_count} ถุง (น้อยกว่า {min_pf})\n"
+                f"บอทงดซื้อวัวและหยุดทำงานแล้ว (คอกว่าง 0/{max_animals} เดินออกไปซื้ออาหารสัตว์ได้เลย)"
+            )
+            self._set_status(f"⚠ Pet Food เหลือ {pet_food_count} (<{min_pf}) — หยุดบอทอัตโนมัติ!", "#f87171")
+            self.root.after(0, self.stop_bot)
+            self.root.after(150, lambda m=msg: messagebox.showwarning(f"{APP_NAME} — แจ้งเตือนอาหารสัตว์", m))
             return True
 
-        # Rule 1.5: If A1 Beef >= 10 and Red Locker auto-trunk deposit is enabled, stash A1 into car trunk!
-        if a1_count >= 10 and self.auto_trunk_var.get() and not self.all_trunks_full:
-            if self._deposit_a1_to_trunk(fivem_hwnd, centers, box_h, a1_count=a1_count):
-                a1_count = 0
+        # Filter other cow breeds: skip any breed whose Beef grade (A2=Angus, A3=Brahman, A4/A5) is already > 5
+        eligible_cows: dict[str, int] = {}
+        skipped_breeds: list[str] = []
+        for breed, cnt in other_cows.items():
+            grade = BREED_TO_BEEF.get(breed)
+            if grade and beef_counts.get(grade, 0) > 5:
+                skipped_breeds.append(f"{breed}({grade}={beef_counts[grade]}>5)")
+                continue
+            eligible_cows[breed] = cnt
+        eligible_total = sum(eligible_cows.values())
 
-        # Rule 2: A1 Beef < 10 -> buy/raise Charolais
-        if a1_count < 10:
-            self._set_status(f"A1 Beef มี {a1_count}/10 -> ซื้อ/เลี้ยง Charolais เพิ่ม {empty_slots} ตัว", "#4ade80")
-            self._select_breed_and_place(fivem_hwnd, "Charolais", empty_slots, is_shrunk=is_shrunk)
-            self.next_timer_ts = 0.0
-            self.last_ocr_attempt = time.time() - 10.0
-            return True
-
-        # Rule 3: A1 Beef >= 10 -> raise other breeds ONLY if total >= 5
-        if total_other >= 5:
+        # Rule 1: If eligible other breeds total >= 5 (can be mixed!), raise them FIRST!
+        if eligible_total >= 5:
             remaining = empty_slots
             cur_shrunk = is_shrunk
-            for breed, avail in sorted(other_cows.items(), key=lambda x: x[1], reverse=True):
+            for breed, avail in sorted(eligible_cows.items(), key=lambda x: x[1], reverse=True):
                 if remaining <= 0 or self.stop_event.is_set():
                     break
                 take = min(remaining, avail)
-                self._set_status(f"A1 Beef ครบ 10 -> สลับเลี้ยง {breed} ({take} ตัว)", "#22d3ee")
+                self._set_status(
+                    f"วัวสายพันธุ์อื่นรวม {eligible_total} ตัว (≥5) -> เลี้ยง {breed} ({take} ตัว)",
+                    "#22d3ee",
+                )
                 placed = self._select_breed_and_place(fivem_hwnd, breed, take, is_shrunk=cur_shrunk)
                 if placed > 0:
                     cur_shrunk = False
@@ -2801,20 +2802,38 @@ class FarmBotHUD:
             self.last_ocr_attempt = time.time() - 10.0
             return True
 
-        # Rule 4: A1 Beef >= 10 AND total_other < 5 -> do not place; stop once farm is empty
-        if cur_animals == 0:
-            self._set_status(
-                f"A1 Beef ครบ {a1_count}/10 และวัวสายพันธุ์อื่นรวม {total_other} (<5) — หยุดบอทอัตโนมัติ!",
-                "#4ade80",
-            )
-            self.root.after(0, self.stop_bot)
+        # Rule 2: Eligible other breeds < 5 -> if A1 Beef >= 10, stash A1 into Red Locker car trunk first!
+        if a1_count >= 10 and self.auto_trunk_var.get() and not self.all_trunks_full:
+            if self._deposit_a1_to_trunk(fivem_hwnd, centers, box_h, a1_count=a1_count):
+                a1_count = 0
+
+        # Rule 3: A1 Beef < 10 -> buy/raise Charolais (2 rounds = 10 A1 Beef)
+        if a1_count < 10:
+            self._set_status(f"A1 Beef มี {a1_count}/10 -> ซื้อ/เลี้ยง Charolais เพิ่ม {empty_slots} ตัว", "#4ade80")
+            self._select_breed_and_place(fivem_hwnd, "Charolais", empty_slots, is_shrunk=is_shrunk)
+            self.next_timer_ts = 0.0
+            self.last_ocr_attempt = time.time() - 10.0
             return True
-        else:
-            self._set_status(
-                f"A1 Beef ครบ {a1_count}/10 (สายพันธุ์อื่น {total_other} <5) — รอเก็บเกี่ยวที่เหลือ {cur_animals} ตัวแล้วหยุด",
-                "#fbbf24",
-            )
-            return False
+
+        # Rule 4: A1 Beef >= 10 (and trunks full/off) AND eligible other cows < 5 -> DONE! Stop & notify to sell!
+        try:
+            winsound.MessageBeep(winsound.MB_ICONASTERISK)
+        except Exception:
+            pass
+        skip_note = f"\n(ข้ามพันธุ์ที่เนื้อ >5: {', '.join(skipped_breeds)})" if skipped_breeds else ""
+        msg = (
+            f"เก็บเนื้อครบโควต้าแล้ว!\n"
+            f"เนื้อในตัว: {beef_summary}\n"
+            f"วัวสายพันธุ์อื่นที่เลี้ยงได้เหลือ {eligible_total} ตัว (<5){skip_note}\n\n"
+            f"บอทหยุดทำงานให้แล้ว เอาของไปขายได้เลยครับ!"
+        )
+        self._set_status(
+            f"ครบโควต้า! ({beef_summary} | วัวอื่นที่เลี้ยงได้ {eligible_total} <5) — หยุดบอท เอาไปขายได้เลย!",
+            "#4ade80",
+        )
+        self.root.after(0, self.stop_bot)
+        self.root.after(150, lambda m=msg: messagebox.showinfo(f"{APP_NAME} — ครบโควต้าแล้ว!", m))
+        return True
 
     def _wake_feed_and_minimize(
         self,
