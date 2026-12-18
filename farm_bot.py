@@ -76,6 +76,9 @@ MOUSEEVENTF_RIGHTUP = 0x0010
 KEYEVENTF_SCANCODE = 0x0008
 KEYEVENTF_KEYUP = 0x0002
 SCAN_ESC = 0x01
+SCAN_1 = 0x02
+SCAN_2 = 0x03
+SCAN_3 = 0x04
 SCAN_E = 0x12
 SCAN_T = 0x14
 SCAN_H = 0x23  # Hardware scan code for 'H' key (works in FiveM / DirectInput)
@@ -84,7 +87,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.6.1"
 BREED_TO_BEEF = {
     "Charolais": "A1",
     "Angus": "A2",
@@ -2652,63 +2655,58 @@ class FarmBotHUD:
 
     def _auto_eat_food(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int, reopen_farm: bool = True) -> bool:
         """
-        Close Farm menu -> open Inventory (T) -> search food in priority order:
-        1) ข้าวหน้าปลาซาบะ  2) ข้าวหน้าเนื้อทะเล
-        Right-click Slot 1 -> click 'ใช้' -> close Inventory -> reopen Farm menu.
+        Eat via Hotbar keys 1 -> 2 -> 3 (NO inventory opening, NO OCR, 100% reliable!):
+          Slot 1 = ข้าวยำ | Slot 2 = ข้าวหน้าปลาซาบะ | Slot 3 = ข้าวหน้าเนื้อทะเล
+        Closes Farm menu ('×'), presses 1 -> checks if hunger rose -> else 2 -> else 3,
+        then reopens Farm menu (H).
         """
         prev_hwnd = user32.GetForegroundWindow()
         prev_pos = get_cursor_pos()
         prev_title = get_window_title(prev_hwnd).lower()
         was_in_fivem = "fivem" in prev_title
 
-        search_pos, slot1_pos, _slot_dx, use_btn_dy = self._get_inv_coords(fivem_hwnd)
-        self._set_status("ตัวละครหิว! กำลังเปิดกระเป๋ากินข้าว...", "#f97316")
+        rx, ry, rw, rh = self.hunger_overlay.get_scan_rect()
+        before_hunger = read_hunger_arc_percent(rx, ry, rw, rh) if self.auto_eat_var.get() else None
+        thresh = int(self.hunger_thresh_var.get())
 
-        if not self._open_inventory_clean(fivem_hwnd, centers, box_h):
-            self._set_status("เปิดกระเป๋า (T) ไม่ติด — ยกเลิกการกินข้าว (ตรวจสอบปุ่ม T / รัน Admin)", "#f87171")
-            if not was_in_fivem:
-                user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
-                if prev_hwnd and prev_hwnd != fivem_hwnd and "moowave" not in prev_title:
-                    focus_window(prev_hwnd)
-            return False
+        self._set_status("ตัวละครหิว! กำลังปิดเมนูแล้วกด Hotbar 1→2→3 กินข้าว...", "#f97316")
+        restore_window(fivem_hwnd)
+        time.sleep(0.20)
+        self._close_farm_menu_safely(fivem_hwnd, centers, box_h)
+        time.sleep(0.25)
 
         ate = False
-        food_priority = [
-            ("ข้าวยำ", "ข้าวยำ", ("ยำ", "ข้าว")),
-            ("ปลาซาบะ", "ข้าวหน้าปลาซาบะ", ("ซาบะ", "ปลา", "ข้าว")),
-            ("เนื้อทะเล", "ข้าวหน้าเนื้อทะเล", ("ทะเล", "เนื้อ", "ข้าว")),
+        hotbar_slots = [
+            (SCAN_1, "ช่อง 1 (ข้าวยำ)"),
+            (SCAN_2, "ช่อง 2 (ปลาซาบะ)"),
+            (SCAN_3, "ช่อง 3 (เนื้อทะเล)"),
         ]
-        for query, label, keywords in food_priority:
+        for scan_key, label in hotbar_slots:
             if self.stop_event.is_set():
                 break
-            paste_text_at(search_pos[0], search_pos[1], query)
-            time.sleep(0.45)
-            # Check icon pixels first (fast, no Thai OCR pack needed); fallback to OCR
-            found_item = has_item_in_slot(slot1_pos[0], slot1_pos[1])
-            if not found_item:
-                txt = read_text_from_screen(slot1_pos[0] - 58, slot1_pos[1] - 72, 118, 145)
-                cnt = parse_stack_count(txt)
-                found_item = (cnt is not None and cnt >= 1) or any(k in txt for k in keywords)
-            if found_item:
-                # Blur Search <input> by moving to slot1, right-click item, then click 'ใช้'
-                right_click_at(slot1_pos[0], slot1_pos[1])
-                time.sleep(0.45)
-                click_at(slot1_pos[0], slot1_pos[1] - use_btn_dy, rest_pos=None)
-                time.sleep(1.5)
-                ate = True
-                self.last_eat_ts = time.time()
-                self._set_status(f"กิน {label} เรียบร้อยแล้ว!", "#4ade80")
+            self._set_status(f"กดกินข้าว {label}...", "#f97316")
+            send_scan_key(scan_key, hold=0.10)
+            # Wait for eating animation / hunger bar increase
+            if self.stop_event.wait(3.2):
                 break
-
-        # Clear search bar before closing inventory
-        if self._is_inventory_open(fivem_hwnd):
-            paste_text_at(search_pos[0], search_pos[1], "")
-            time.sleep(0.15)
-        self._close_inventory_and_reopen_farm(fivem_hwnd, reopen_farm=reopen_farm)
+            after_hunger = read_hunger_arc_percent(rx, ry, rw, rh) if self.auto_eat_var.get() else None
+            if after_hunger is not None:
+                self.root.after(0, lambda v=after_hunger: self.hunger_overlay.set_value(v))
+                if (after_hunger > thresh + 8) or (before_hunger is not None and after_hunger >= before_hunger + 6):
+                    ate = True
+                    self.last_eat_ts = time.time()
+                    self._set_status(f"กินข้าวจาก {label} สำเร็จ! (หิว {after_hunger}%)", "#4ade80")
+                    break
 
         if not ate:
             self.last_eat_ts = time.time()
-            self._set_status("ไม่พบข้าวยำ / ข้าวหน้าปลาซาบะ / ข้าวหน้าเนื้อทะเลในกระเป๋า", "#fbbf24")
+            self._set_status("ลองกด Hotbar 1→2→3 ครบแล้ว (ตรวจสอบว่ามีข้าวในช่อง 1-3)", "#fbbf24")
+
+        if reopen_farm and not self.stop_event.is_set():
+            _sh, parsed_farm = self._detect_farm_panel_state()
+            if parsed_farm is None:
+                press_h_and_restore(target_hwnd=fivem_hwnd)
+                time.sleep(0.95)
 
         if not was_in_fivem:
             user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
