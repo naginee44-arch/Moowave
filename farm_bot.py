@@ -98,7 +98,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.0.2"
+APP_VERSION = "2.0.3"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 BREED_TO_BEEF = {
@@ -442,6 +442,17 @@ def send_vk_key(vk_code: int, hold: float = 0.04):
     time.sleep(hold)
     user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
     time.sleep(0.04)
+
+
+def send_hotbar_key(vk_code: int, scan_code: int, hold: float = 0.09):
+    """Send BOTH wVk and wScan so FiveM RegisterKeyMapping AND DirectInput both receive 1/2/3."""
+    extra = ctypes.c_ulong(0)
+    down = INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(vk_code, scan_code, 0, 0, ctypes.pointer(extra)))
+    up = INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(vk_code, scan_code, KEYEVENTF_KEYUP, 0, ctypes.pointer(extra)))
+    user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(INPUT))
+    time.sleep(hold)
+    user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
+    time.sleep(0.06)
 
 
 def send_vk_combo(mod_vk: int, key_vk: int):
@@ -2728,8 +2739,9 @@ class FarmBotHUD:
 
     def _close_farm_menu_safely(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int):
         """
-        Close WAVEVY FARM UI by waking FiveM NUI focus and clicking its top-right '×' button
-        (works 100% inside NUI and NEVER opens the GTA Pause Map, unlike ESC).
+        Close WAVEVY FARM UI by locating the exact '×' button via OpenCV template matching
+        (works for both tall 5/5 and shrunk 0/5 panels even if overlay width varies),
+        falling back to proportional '×' coordinates. Never presses ESC (never opens GTA Map).
         """
         is_shrunk, parsed_farm = self._detect_farm_panel_state()
         samples_now = [sample_button_color(x, y) for (x, y) in centers]
@@ -2739,10 +2751,26 @@ class FarmBotHUD:
         if centers:
             click_at(centers[0][0], max(40, centers[0][1] - 75), rest_pos=None)
             time.sleep(0.15)
+
+        # 1) Try OpenCV exact '×' button search in top-right zone of Farm UI
+        w = max(200, int(self.overlay.w))
+        btn_top = int(self.overlay.y + self.overlay.HEADER_H)
+        search_x = int(self.overlay.x + 0.88 * w)
+        search_y = max(0, int(btn_top - 0.44 * w))
+        search_w = int(0.18 * w)
+        search_h = int(0.32 * w)
+        m_close = find_template_in_rect("farm_close_x.png", search_x, search_y, search_w, search_h, threshold=0.60)
+        if m_close is not None:
+            click_at(m_close[0], m_close[1], rest_pos=None)
+            time.sleep(0.35)
+            samples_after = [sample_button_color(x, y) for (x, y) in centers]
+            if is_farm_menu_closed(centers, samples_after, box_h):
+                return
+
+        # 2) Fallback: proportional '×' button (both detected and alternate tall/shrunk layout)
         ctrl = self.overlay.get_farm_controls(shrunk=is_shrunk)
         click_at(ctrl["close_btn"][0], ctrl["close_btn"][1], rest_pos=None)
         time.sleep(0.35)
-        # If still open (e.g. tall vs shrunk mismatch), try the alternate '×' position
         samples_after = [sample_button_color(x, y) for (x, y) in centers]
         if not is_farm_menu_closed(centers, samples_after, box_h):
             alt_ctrl = self.overlay.get_farm_controls(shrunk=not is_shrunk)
@@ -2811,15 +2839,15 @@ class FarmBotHUD:
 
         ate = False
         hotbar_slots = [
-            (SCAN_1, "ช่อง 1 (ข้าวยำ)"),
-            (SCAN_2, "ช่อง 2 (ปลาซาบะ)"),
-            (SCAN_3, "ช่อง 3 (เนื้อทะเล)"),
+            (0x31, SCAN_1, "ช่อง 1 (ข้าวยำ)"),
+            (0x32, SCAN_2, "ช่อง 2 (ปลาซาบะ)"),
+            (0x33, SCAN_3, "ช่อง 3 (เนื้อทะเล)"),
         ]
-        for scan_key, label in hotbar_slots:
+        for vk_key, scan_key, label in hotbar_slots:
             if self.stop_event.is_set():
                 break
             self._set_status(f"กดกินข้าว {label}...", "#f97316")
-            send_scan_key(scan_key, hold=0.10)
+            send_hotbar_key(vk_key, scan_key, hold=0.10)
             # Wait for eating animation / hunger bar increase
             if self.stop_event.wait(3.2):
                 break
