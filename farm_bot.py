@@ -80,6 +80,7 @@ VK_MENU = 0x12
 
 INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
+MOUSEEVENTF_MOVE = 0x0001
 MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
 MOUSEEVENTF_RIGHTDOWN = 0x0008
@@ -98,7 +99,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.0.3"
+APP_VERSION = "2.1.0"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 BREED_TO_BEEF = {
@@ -372,6 +373,46 @@ def click_at(x: int, y: int, rest_pos: tuple[int, int] | None = None):
     time.sleep(0.05)
     user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
     time.sleep(0.04)
+
+    if rest_pos is not None:
+        user32.SetCursorPos(int(rest_pos[0]), int(rest_pos[1]))
+
+
+def double_click_at(x: int, y: int, rest_pos: tuple[int, int] | None = None):
+    """
+    Move cursor onto (x, y) with a 1px hover nudge so FiveM Chromium NUI registers :hover,
+    fire two crisp left-clicks (75ms apart) at the exact same pixel, hold 120ms for CEF
+    dblclick dispatch, then optionally park cursor.
+    """
+    tx, ty = int(x), int(y)
+    extra = ctypes.c_ulong(0)
+    user32.SetCursorPos(tx - 1, ty)
+    time.sleep(0.025)
+    move_nudge = INPUT(
+        type=INPUT_MOUSE,
+        mi=MOUSEINPUT(1, 0, 0, MOUSEEVENTF_MOVE, 0, ctypes.pointer(extra)),
+    )
+    user32.SendInput(1, ctypes.byref(move_nudge), ctypes.sizeof(INPUT))
+    user32.SetCursorPos(tx, ty)
+    time.sleep(0.06)
+
+    down = INPUT(
+        type=INPUT_MOUSE,
+        mi=MOUSEINPUT(0, 0, 0, MOUSEEVENTF_LEFTDOWN, 0, ctypes.pointer(extra)),
+    )
+    up = INPUT(
+        type=INPUT_MOUSE,
+        mi=MOUSEINPUT(0, 0, 0, MOUSEEVENTF_LEFTUP, 0, ctypes.pointer(extra)),
+    )
+
+    user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(INPUT))
+    time.sleep(0.035)
+    user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
+    time.sleep(0.075)
+    user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(INPUT))
+    time.sleep(0.035)
+    user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
+    time.sleep(0.12)
 
     if rest_pos is not None:
         user32.SetCursorPos(int(rest_pos[0]), int(rest_pos[1]))
@@ -1604,6 +1645,8 @@ class FarmBotHUD:
         self._log_lines: list[str] = ["พร้อมทำงาน (คีย์ลัด เริ่ม/หยุด: ปุ่ม End)"]
         self.inv_search_pos: tuple[int, int] = (0, 0)
         self.inv_slot1_pos: tuple[int, int] = (0, 0)
+        self.farm_close_pos: tuple[int, int] = (0, 0)
+        self.hotbar1_pos: tuple[int, int] = (0, 0)
         self.trunk_car1_pos: tuple[int, int] = (0, 0)
         self.trunk_left_pos: tuple[int, int] = (0, 0)
         self.trunk_right_pos: tuple[int, int] = (0, 0)
@@ -1612,6 +1655,8 @@ class FarmBotHUD:
         self.hunger_rel: tuple[float, float] | None = DEFAULT_HUNGER_REL
         self.inv_search_rel: tuple[float, float] | None = None
         self.inv_slot1_rel: tuple[float, float] | None = None
+        self.farm_close_rel: tuple[float, float] | None = None
+        self.hotbar1_rel: tuple[float, float] | None = None
         self.trunk_car1_rel: tuple[float, float] | None = None
         self.trunk_left_rel: tuple[float, float] | None = None
         self.trunk_right_rel: tuple[float, float] | None = None
@@ -1931,6 +1976,19 @@ class FarmBotHUD:
             pady=2,
             cursor="hand2",
             command=self._calibrate_inventory_points,
+        ).pack(side="left", padx=(0, 6))
+
+        tk.Button(
+            r2d,
+            text="ตั้งจุดกินข้าว (× + ฮอทคีย์ 1)",
+            font=("Segoe UI", 8),
+            bg="#1e293b",
+            fg="#fb923c",
+            relief="flat",
+            padx=8,
+            pady=2,
+            cursor="hand2",
+            command=self._calibrate_eat_points,
         ).pack(side="left", padx=(0, 6))
 
         tk.Button(
@@ -2301,16 +2359,85 @@ class FarmBotHUD:
         self._save_config()
 
     def _update_inv_cal_label(self):
+        parts: list[str] = []
+        if self.farm_close_pos[0] > 0 and self.hotbar1_pos[0] > 0:
+            parts.append(f"กินข้าว ✓")
         if self.inv_search_pos[0] > 0 and self.inv_slot1_pos[0] > 0:
+            parts.append(f"กระเป๋า ✓")
+        if parts:
             self.inv_cal_lbl.config(
-                text=f"Search {self.inv_search_pos} | ช่อง 1 {self.inv_slot1_pos}",
+                text=" | ".join(parts) + " (ผูกตามจอ FiveM)",
                 fg="#4ade80",
             )
         else:
             self.inv_cal_lbl.config(
-                text="(ยังไม่ตั้งจุดกระเป๋า — ใช้ค่าเริ่มต้นตามขนาดจอ FiveM)",
+                text="(ยังไม่ตั้งจุด — แนะนำกด 'ตั้งจุดกินข้าว')",
                 fg="#94a3b8",
             )
+
+    def _calibrate_eat_points(self):
+        """2-step hover calibration for Auto-Eat: Farm '×' close button + Inventory Hotbar Slot 1."""
+        def _worker():
+            for sec in (3, 2, 1):
+                self._set_status(
+                    f"[1/2] เปิดเมนูเลี้ยงสัตว์ (H) แล้วเอาเมาส์ชี้ตรงปุ่ม '×' มุมขวาบน... ({sec} วิ)",
+                    "#fb923c",
+                )
+                time.sleep(1.0)
+            self.farm_close_pos = get_cursor_pos()
+            for sec in (4, 3, 2, 1):
+                self._set_status(
+                    f"[2/2] ปิด H แล้วกด T เปิดกระเป๋า เอาเมาส์ชี้ตรงกลาง 'ช่องฮอทคีย์ 1' ฝั่งซ้าย... ({sec} วิ)",
+                    "#fb923c",
+                )
+                time.sleep(1.0)
+            self.hotbar1_pos = get_cursor_pos()
+            frect = self._get_current_fivem_rect()
+            if frect:
+                fx, fy, fw, fh = frect
+                self.farm_close_rel = ((self.farm_close_pos[0] - fx) / fw, (self.farm_close_pos[1] - fy) / fh)
+                self.hotbar1_rel = ((self.hotbar1_pos[0] - fx) / fw, (self.hotbar1_pos[1] - fy) / fh)
+            self._save_config()
+            self.root.after(0, self._update_inv_cal_label)
+            self._set_status(
+                f"บันทึกจุดกินข้าวแล้ว! ปุ่ม ×={self.farm_close_pos}, ฮอทคีย์ 1={self.hotbar1_pos}",
+                "#4ade80",
+            )
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _get_eat_coords(self, fivem_hwnd) -> tuple[tuple[int, int] | None, tuple[int, int], int]:
+        """Return (calibrated_farm_close_pos | None, hotbar1_pos, hotbar_dy) anchored to FiveM window."""
+        rect = wintypes.RECT()
+        user32.GetWindowRect(fivem_hwnd, ctypes.byref(rect))
+        fw = max(800, rect.right - rect.left)
+        fh = max(600, rect.bottom - rect.top)
+
+        if self.farm_close_rel is not None:
+            close_pos: tuple[int, int] | None = (
+                rect.left + int(round(self.farm_close_rel[0] * fw)),
+                rect.top + int(round(self.farm_close_rel[1] * fh)),
+            )
+        elif self.farm_close_pos[0] > 0:
+            close_pos = self.farm_close_pos
+        else:
+            close_pos = None
+
+        if self.hotbar1_rel is not None:
+            hb1_pos = (
+                rect.left + int(round(self.hotbar1_rel[0] * fw)),
+                rect.top + int(round(self.hotbar1_rel[1] * fh)),
+            )
+        elif self.hotbar1_pos[0] > 0:
+            hb1_pos = self.hotbar1_pos
+        else:
+            # Default proportional position for WAVEVY Left Hotbar Slot 1
+            search_pos, slot1_pos, _slot_dx, _use_btn_dy = self._get_inv_coords(fivem_hwnd)
+            hb1_pos = (max(20, slot1_pos[0] - int(fh * 0.145)), search_pos[1] + int(fh * 0.025))
+
+        # Measured WAVEVY Hotbar vertical pitch (~87px on 1600x900/1080p)
+        hotbar_dy = max(68, min(105, int(round(fh * 0.0935))))
+        return close_pos, hb1_pos, hotbar_dy
 
     def _calibrate_inventory_points(self):
         """2-step 3s hover calibration for Wavevy Inventory Search bar & Slot 1."""
@@ -2739,20 +2866,30 @@ class FarmBotHUD:
 
     def _close_farm_menu_safely(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int):
         """
-        Close WAVEVY FARM UI by locating the exact '×' button via OpenCV template matching
-        (works for both tall 5/5 and shrunk 0/5 panels even if overlay width varies),
-        falling back to proportional '×' coordinates. Never presses ESC (never opens GTA Map).
+        Close WAVEVY FARM UI by clicking its '×' button (calibrated '×' first, then OpenCV
+        template match, then proportional fallback). Never presses ESC (never opens GTA Map).
         """
         is_shrunk, parsed_farm = self._detect_farm_panel_state()
         samples_now = [sample_button_color(x, y) for (x, y) in centers]
         if parsed_farm is None and is_farm_menu_closed(centers, samples_now, box_h):
             return
-        # Wake FiveM NUI focus first so the '×' click is never swallowed as a focus-only click
-        if centers:
+
+        # 1) Use user-calibrated '×' button first (exact, 100% deterministic!)
+        cal_close, _hb1, _hb_dy = self._get_eat_coords(fivem_hwnd)
+        if cal_close is not None:
+            # Wake NUI focus inside the Farm header bar to the left of '×' so click is never swallowed
+            click_at(max(40, cal_close[0] - 260), cal_close[1], rest_pos=None)
+            time.sleep(0.14)
+            click_at(cal_close[0], cal_close[1], rest_pos=None)
+            time.sleep(0.35)
+            samples_after = [sample_button_color(x, y) for (x, y) in centers]
+            if is_farm_menu_closed(centers, samples_after, box_h):
+                return
+        elif centers:
             click_at(centers[0][0], max(40, centers[0][1] - 75), rest_pos=None)
             time.sleep(0.15)
 
-        # 1) Try OpenCV exact '×' button search in top-right zone of Farm UI
+        # 2) Fallback: OpenCV exact '×' button search in top-right zone of Farm UI
         w = max(200, int(self.overlay.w))
         btn_top = int(self.overlay.y + self.overlay.HEADER_H)
         search_x = int(self.overlay.x + 0.88 * w)
@@ -2767,7 +2904,7 @@ class FarmBotHUD:
             if is_farm_menu_closed(centers, samples_after, box_h):
                 return
 
-        # 2) Fallback: proportional '×' button (both detected and alternate tall/shrunk layout)
+        # 3) Fallback: proportional '×' button (both detected and alternate tall/shrunk layout)
         ctrl = self.overlay.get_farm_controls(shrunk=is_shrunk)
         click_at(ctrl["close_btn"][0], ctrl["close_btn"][1], rest_pos=None)
         time.sleep(0.35)
@@ -2817,10 +2954,10 @@ class FarmBotHUD:
 
     def _auto_eat_food(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int, reopen_farm: bool = True) -> bool:
         """
-        Eat via Hotbar keys 1 -> 2 -> 3 (NO inventory opening, NO OCR, 100% reliable!):
+        Close Farm UI ('×') -> open Inventory (T) -> double-click Hotbar Slot 1 -> 2 -> 3
           Slot 1 = ข้าวยำ | Slot 2 = ข้าวหน้าปลาซาบะ | Slot 3 = ข้าวหน้าเนื้อทะเล
-        Closes Farm menu ('×'), presses 1 -> checks if hunger rose -> else 2 -> else 3,
-        then reopens Farm menu (H).
+        Skips empty Hotbar slots automatically, verifies hunger rose, closes Inventory safely
+        (only if still open, never opening GTA Map), then reopens Farm menu (H).
         """
         prev_hwnd = user32.GetForegroundWindow()
         prev_pos = get_cursor_pos()
@@ -2828,52 +2965,83 @@ class FarmBotHUD:
         was_in_fivem = "fivem" in prev_title
 
         rx, ry, rw, rh = self.hunger_overlay.get_scan_rect()
-        before_hunger = read_hunger_arc_percent(rx, ry, rw, rh) if self.auto_eat_var.get() else None
+        before_hunger = read_hunger_arc_percent(rx, ry, rw, rh)
         thresh = int(self.hunger_thresh_var.get())
 
-        self._set_status("ตัวละครหิว! กำลังปิดเมนูแล้วกด Hotbar 1→2→3 กินข้าว...", "#f97316")
-        restore_window(fivem_hwnd)
-        time.sleep(0.20)
-        self._close_farm_menu_safely(fivem_hwnd, centers, box_h)
-        time.sleep(0.25)
+        self._set_status("กำลังปิดเมนูเลี้ยง -> เปิดกระเป๋า (T) ดับเบิลคลิกฮอทคีย์กินข้าว...", "#f97316")
+        if not self._open_inventory_clean(fivem_hwnd, centers, box_h):
+            self._set_status("เปิดกระเป๋า (T) ไม่ติด — แนะนำกด 'ตั้งจุดกินข้าว (× + ฮอทคีย์ 1)'", "#f87171")
+            if reopen_farm and not self.stop_event.is_set():
+                _sh, parsed_farm = self._detect_farm_panel_state()
+                if parsed_farm is None:
+                    press_h_and_restore(target_hwnd=fivem_hwnd)
+                    time.sleep(0.95)
+            return False
+
+        _cal_close, (hb1_x, hb1_y), hotbar_dy = self._get_eat_coords(fivem_hwnd)
+        hotbar_slots = [
+            (0, "ฮอทคีย์ช่อง 1 (ข้าวยำ)"),
+            (1, "ฮอทคีย์ช่อง 2 (ปลาซาบะ)"),
+            (2, "ฮอทคีย์ช่อง 3 (เนื้อทะเล)"),
+        ]
 
         ate = False
-        hotbar_slots = [
-            (0x31, SCAN_1, "ช่อง 1 (ข้าวยำ)"),
-            (0x32, SCAN_2, "ช่อง 2 (ปลาซาบะ)"),
-            (0x33, SCAN_3, "ช่อง 3 (เนื้อทะเล)"),
-        ]
-        for vk_key, scan_key, label in hotbar_slots:
+        tried_any = False
+        for slot_idx, label in hotbar_slots:
             if self.stop_event.is_set():
                 break
-            self._set_status(f"กดกินข้าว {label}...", "#f97316")
-            send_hotbar_key(vk_key, scan_key, hold=0.10)
-            # Wait for eating animation / hunger bar increase
-            if self.stop_event.wait(3.2):
+            hx = hb1_x
+            hy = hb1_y + slot_idx * hotbar_dy
+            # Skip empty Hotbar slots instantly (e.g. empty Slot 1 has no white stack/name text)
+            if not has_item_in_slot(hx, hy):
+                continue
+
+            tried_any = True
+            self._set_status(f"ดับเบิลคลิกกินข้าว {label}...", "#f97316")
+            double_click_at(hx, hy, rest_pos=(hx + 95, hy))
+
+            # Poll hunger up to 3.2s so we finish as soon as hunger rises
+            deadline = time.time() + 3.2
+            if self.stop_event.wait(1.0):
                 break
-            after_hunger = read_hunger_arc_percent(rx, ry, rw, rh) if self.auto_eat_var.get() else None
-            if after_hunger is not None:
-                self.root.after(0, lambda v=after_hunger: self.hunger_overlay.set_value(v))
-                # Require hunger to ACTUALLY rise (+5%+) compared to before_hunger (so testing at 45% won't stop on empty slot 1!)
-                if before_hunger is not None:
-                    rose = (after_hunger >= before_hunger + 5) or (before_hunger >= 95 and after_hunger >= 95)
-                else:
-                    rose = after_hunger > thresh + 8
-                if rose:
-                    ate = True
-                    self.last_eat_ts = time.time()
-                    self._set_status(f"กินข้าวจาก {label} สำเร็จ! (หิว {after_hunger}%)", "#4ade80")
+            while time.time() < deadline and not self.stop_event.is_set():
+                after_hunger = read_hunger_arc_percent(rx, ry, rw, rh)
+                if after_hunger is not None:
+                    self.root.after(0, lambda v=after_hunger: self.hunger_overlay.set_value(v))
+                    if before_hunger is not None:
+                        rose = (after_hunger >= before_hunger + 4) or (before_hunger >= 94 and after_hunger >= 94)
+                    else:
+                        rose = after_hunger > thresh + 8
+                    if rose:
+                        ate = True
+                        self.last_eat_ts = time.time()
+                        self._set_status(f"กินข้าวจาก {label} สำเร็จ! (หิว {after_hunger}%)", "#4ade80")
+                        break
+                if self.stop_event.wait(0.55):
                     break
+
+            if ate:
+                break
+            # If Hunger box wasn't calibrated during manual test (before_hunger is None),
+            # a real occupied slot was double-clicked -> treat as eaten and stop
+            if before_hunger is None:
+                ate = True
+                self.last_eat_ts = time.time()
+                self._set_status(f"ดับเบิลคลิกกินข้าว {label} แล้ว!", "#4ade80")
+                break
+            # If eating auto-closed inventory before trying next slot, reopen T
+            if not self._is_inventory_open(fivem_hwnd):
+                send_scan_key(SCAN_T, hold=0.08)
+                time.sleep(0.55)
 
         if not ate:
             self.last_eat_ts = time.time()
-            self._set_status("ลองกด Hotbar 1→2→3 ครบแล้ว (ตรวจสอบว่ามีข้าวในช่อง 1-3)", "#fbbf24")
+            if not tried_any:
+                self._set_status("ไม่พบข้าวในฮอทคีย์ช่อง 1-3 (ลองกด 'ตั้งจุดกินข้าว' ให้ตรงช่อง 1)", "#fbbf24")
+            else:
+                self._set_status("ดับเบิลคลิกฮอทคีย์แล้วแต่ค่าหิวยังไม่เพิ่ม", "#fbbf24")
 
-        if reopen_farm and not self.stop_event.is_set():
-            _sh, parsed_farm = self._detect_farm_panel_state()
-            if parsed_farm is None:
-                press_h_and_restore(target_hwnd=fivem_hwnd)
-                time.sleep(0.95)
+        self._close_inventory_and_reopen_farm(fivem_hwnd, reopen_farm=reopen_farm)
 
         if not was_in_fivem:
             user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
@@ -3770,10 +3938,16 @@ class FarmBotHUD:
             "inv_search_y": self.inv_search_pos[1],
             "inv_slot1_x": self.inv_slot1_pos[0],
             "inv_slot1_y": self.inv_slot1_pos[1],
+            "farm_close_x": self.farm_close_pos[0],
+            "farm_close_y": self.farm_close_pos[1],
+            "hotbar1_x": self.hotbar1_pos[0],
+            "hotbar1_y": self.hotbar1_pos[1],
             "ov_rel": list(self.ov_rel) if self.ov_rel is not None else None,
             "hunger_rel": list(self.hunger_rel) if self.hunger_rel is not None else None,
             "inv_search_rel": list(self.inv_search_rel) if self.inv_search_rel is not None else None,
             "inv_slot1_rel": list(self.inv_slot1_rel) if self.inv_slot1_rel is not None else None,
+            "farm_close_rel": list(self.farm_close_rel) if self.farm_close_rel is not None else None,
+            "hotbar1_rel": list(self.hotbar1_rel) if self.hotbar1_rel is not None else None,
             "trunk_car1_rel": list(self.trunk_car1_rel) if self.trunk_car1_rel is not None else None,
             "trunk_left_rel": list(self.trunk_left_rel) if self.trunk_left_rel is not None else None,
             "trunk_right_rel": list(self.trunk_right_rel) if self.trunk_right_rel is not None else None,
@@ -3842,6 +4016,10 @@ class FarmBotHUD:
                 self.inv_search_pos = (int(data["inv_search_x"]), int(data["inv_search_y"]))
             if "inv_slot1_x" in data and "inv_slot1_y" in data:
                 self.inv_slot1_pos = (int(data["inv_slot1_x"]), int(data["inv_slot1_y"]))
+            if "farm_close_x" in data and "farm_close_y" in data:
+                self.farm_close_pos = (int(data["farm_close_x"]), int(data["farm_close_y"]))
+            if "hotbar1_x" in data and "hotbar1_y" in data:
+                self.hotbar1_pos = (int(data["hotbar1_x"]), int(data["hotbar1_y"]))
             if data.get("ov_rel") and len(data["ov_rel"]) == 4:
                 self.ov_rel = tuple(float(v) for v in data["ov_rel"])  # type: ignore[assignment]
             if data.get("hunger_rel") and len(data["hunger_rel"]) == 2:
@@ -3850,6 +4028,10 @@ class FarmBotHUD:
                 self.inv_search_rel = tuple(float(v) for v in data["inv_search_rel"])  # type: ignore[assignment]
             if data.get("inv_slot1_rel") and len(data["inv_slot1_rel"]) == 2:
                 self.inv_slot1_rel = tuple(float(v) for v in data["inv_slot1_rel"])  # type: ignore[assignment]
+            if data.get("farm_close_rel") and len(data["farm_close_rel"]) == 2:
+                self.farm_close_rel = tuple(float(v) for v in data["farm_close_rel"])  # type: ignore[assignment]
+            if data.get("hotbar1_rel") and len(data["hotbar1_rel"]) == 2:
+                self.hotbar1_rel = tuple(float(v) for v in data["hotbar1_rel"])  # type: ignore[assignment]
             if data.get("trunk_car1_rel") and len(data["trunk_car1_rel"]) == 2:
                 self.trunk_car1_rel = tuple(float(v) for v in data["trunk_car1_rel"])  # type: ignore[assignment]
             if data.get("trunk_left_rel") and len(data["trunk_left_rel"]) == 2:
