@@ -84,7 +84,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.5.6"
+APP_VERSION = "1.5.7"
 BREED_TO_BEEF = {
     "Charolais": "A1",
     "Angus": "A2",
@@ -2844,10 +2844,15 @@ class FarmBotHUD:
             if self._deposit_a1_to_trunk(fivem_hwnd, centers, box_h, a1_count=a1_count):
                 a1_count = 0
 
-        # Rule 3: A1 Beef < 10 -> buy/raise Charolais (2 rounds = 10 A1 Beef)
+        # Rule 3: A1 Beef < 10 -> buy/raise ONLY the exact number of Charolais needed to reach 10 (max empty_slots)
         if a1_count < 10:
-            self._set_status(f"A1 Beef มี {a1_count}/10 -> ซื้อ/เลี้ยง Charolais เพิ่ม {empty_slots} ตัว", "#4ade80")
-            self._select_breed_and_place(fivem_hwnd, "Charolais", empty_slots, is_shrunk=is_shrunk)
+            needed_a1 = max(1, 10 - a1_count)
+            to_buy = min(empty_slots, needed_a1)
+            self._set_status(
+                f"A1 Beef มี {a1_count}/10 (ขาด {needed_a1}) -> ซื้อ/เลี้ยง Charolais {to_buy} ตัว",
+                "#4ade80",
+            )
+            self._select_breed_and_place(fivem_hwnd, "Charolais", to_buy, is_shrunk=is_shrunk)
             self.next_timer_ts = 0.0
             self.last_ocr_attempt = time.time() - 10.0
             return True
