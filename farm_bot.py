@@ -84,7 +84,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.5.2"
+APP_VERSION = "1.5.3"
 BREED_TO_BEEF = {
     "Charolais": "A1",
     "Angus": "A2",
@@ -3099,22 +3099,6 @@ class FarmBotHUD:
                     self.stop_event.wait(0.5)
                     continue
 
-                # Auto-minimize FiveM + bot ONLY when timer > 30s (if <= 30s, stay open & rely on color detection!)
-                if (
-                    auto_minimize
-                    and not self._minimized_for_cycle
-                    and (auto_ocr or timer_mode)
-                    and self.next_timer_ts > 0
-                    and (self.next_timer_ts - now) > 30
-                ):
-                    self._minimized_for_cycle = True
-                    mm, ss = divmod(int(self.next_timer_ts - now), 60)
-                    self._set_status(f"อ่านเวลาแล้ว ({mm:02d}:{ss:02d}) -> พับ FiveM + บอท (จะปลุกเมื่อครบเวลา)", "#a78bfa")
-                    minimize_window(target_hwnd)
-                    self.root.after(0, self._minimize_bot)
-                    self.stop_event.wait(0.5)
-                    continue
-
                 # Sample buttons first so we can check if the Farm menu is open or closed
                 if self._close_stuck_inventory_if_open(target_hwnd):
                     self.stop_event.wait(0.5)
@@ -3179,7 +3163,83 @@ class FarmBotHUD:
                 else:
                     self.closed_streak = 0
 
-                # --- 0) Smart Auto-Eat & Smart Cow Manager checks ---
+                # --- 1) PRIORITY #1: Button Color Detection (ถ้าสีปุ่มเปลี่ยน ให้สัตว์กิน/เก็บเกี่ยวทันที ไม่รอเวลา!) ---
+                any_color_ready = False
+                if color_mode:
+                    to_click: list[tuple[int, tuple[int, int], str, str]] = []
+                    for i, ((cx, cy), rgb) in enumerate(zip(centers, samples)):
+                        base = self.base_colors[i] if i < len(self.base_colors) else (28, 35, 48)
+                        label, should_click, color = classify_button(rgb, base, sensitivity)
+
+                        if should_click:
+                            any_color_ready = True
+                            elapsed = now - self.last_click_times[i]
+                            if elapsed >= cooldown:
+                                to_click.append((i, (cx, cy), label, color))
+                                self.root.after(
+                                    0,
+                                    lambda idx=i, lb=label, col=color: self.overlay.set_slot_visual(
+                                        idx, f"{lb}!", col
+                                    ),
+                                )
+                            else:
+                                rem = cooldown - elapsed
+                                self.root.after(
+                                    0,
+                                    lambda idx=i, r=rem: self.overlay.set_slot_visual(
+                                        idx, f"{r:.0f}s", "#38bdf8"
+                                    ),
+                                )
+                        else:
+                            self.root.after(
+                                0,
+                                lambda idx=i, lb=label, col=color: self.overlay.set_slot_visual(
+                                    idx, lb, col
+                                ),
+                            )
+
+                    if to_click and not self.stop_event.is_set():
+                        click_all_and_restore(
+                            [pt for (_i, pt, _lb, _col) in to_click],
+                            rest_pos=rest_pos,
+                            target_hwnd=target_hwnd,
+                        )
+                        done_ts = time.time()
+                        for idx, _pt, _lb, _col in to_click:
+                            self.last_click_times[idx] = done_ts
+                        self.click_count += len(to_click)
+                        slots_str = ", ".join(f"#{idx + 1}" for (idx, _pt, _lb, _col) in to_click)
+                        first_label = to_click[0][2]
+                        first_color = to_click[0][3]
+                        self._set_status(f"กดช่อง {slots_str} ({first_label}) แล้ว!", first_color)
+                        if auto_ocr:
+                            self.last_ocr_sync_ts = 0.0
+                            self.next_timer_ts = 0.0
+                            self.last_ocr_attempt = time.time() - 2.0
+                        if self.auto_manage_cows_var.get() and any(lb == "เก็บเกี่ยว" for (_i, _pt, lb, _col) in to_click):
+                            if not self.stop_event.wait(1.0):
+                                self._manage_cows_if_needed(target_hwnd, centers, box_h, force=True)
+                        self.stop_event.wait(0.45)
+                        continue
+
+                # Auto-minimize FiveM + bot ONLY when NO buttons are ready AND timer > 30s
+                if (
+                    auto_minimize
+                    and not any_color_ready
+                    and not self._minimized_for_cycle
+                    and (auto_ocr or timer_mode)
+                    and self.next_timer_ts > 0
+                    and (self.next_timer_ts - now) > 30
+                ):
+                    self._minimized_for_cycle = True
+                    mm, ss = divmod(int(self.next_timer_ts - now), 60)
+                    self._set_status(f"อ่านเวลาแล้ว ({mm:02d}:{ss:02d}) -> พับ FiveM + บอท (จะปลุกเมื่อครบเวลา)", "#a78bfa")
+                    minimize_window(target_hwnd)
+                    self.root.after(0, self._minimize_bot)
+                    self.stop_event.wait(0.5)
+                    continue
+
+                # --- 2) Smart Auto-Eat & Smart Cow Manager checks ---
                 if self.auto_eat_var.get():
                     self._check_hunger_and_eat(target_hwnd, centers, box_h)
                     if self.stop_event.is_set():
@@ -3191,7 +3251,7 @@ class FarmBotHUD:
                         self.stop_event.wait(0.8)
                         continue
 
-                # --- 1) Auto-OCR / Manual Timer Sweep Mode ---
+                # --- 3) Auto-OCR / Manual Timer Sweep Mode ---
                 if auto_ocr or timer_mode:
                     if auto_ocr and self.next_timer_ts <= 0:
                         self._update_timer_badge("⏱ อ่านจอ...")
@@ -3244,61 +3304,6 @@ class FarmBotHUD:
                                 self._trigger_ocr_async(silent=True)
                 else:
                     self._update_timer_badge("")
-
-                # --- 2) Color Detection Mode (จับสีปุ่ม ให้อาหาร / เก็บเกี่ยว) ---
-                if not color_mode:
-                    self.stop_event.wait(0.45)
-                    continue
-
-                # Collect all slots ready right now so we only switch to FiveM ONCE per cycle!
-                to_click: list[tuple[int, tuple[int, int], str, str]] = []
-                for i, ((cx, cy), rgb) in enumerate(zip(centers, samples)):
-                    base = self.base_colors[i] if i < len(self.base_colors) else (28, 35, 48)
-                    label, should_click, color = classify_button(rgb, base, sensitivity)
-
-                    if should_click:
-                        elapsed = now - self.last_click_times[i]
-                        if elapsed >= cooldown:
-                            to_click.append((i, (cx, cy), label, color))
-                            self.root.after(
-                                0,
-                                lambda idx=i, lb=label, col=color: self.overlay.set_slot_visual(
-                                    idx, f"{lb}!", col
-                                ),
-                            )
-                        else:
-                            rem = cooldown - elapsed
-                            self.root.after(
-                                0,
-                                lambda idx=i, r=rem: self.overlay.set_slot_visual(
-                                    idx, f"{r:.0f}s", "#38bdf8"
-                                ),
-                            )
-                    else:
-                        self.root.after(
-                            0,
-                            lambda idx=i, lb=label, col=color: self.overlay.set_slot_visual(
-                                idx, lb, col
-                            ),
-                        )
-
-                if to_click and not self.stop_event.is_set():
-                    click_all_and_restore(
-                        [pt for (_i, pt, _lb, _col) in to_click],
-                        rest_pos=rest_pos,
-                        target_hwnd=target_hwnd,
-                    )
-                    done_ts = time.time()
-                    for idx, _pt, _lb, _col in to_click:
-                        self.last_click_times[idx] = done_ts
-                    self.click_count += len(to_click)
-                    slots_str = ", ".join(f"#{idx + 1}" for (idx, _pt, _lb, _col) in to_click)
-                    first_label = to_click[0][2]
-                    first_color = to_click[0][3]
-                    self._set_status(f"กดช่อง {slots_str} ({first_label}) แล้ว!", first_color)
-                    if self.auto_manage_cows_var.get() and any(lb == "เก็บเกี่ยว" for (_i, _pt, lb, _col) in to_click):
-                        if not self.stop_event.wait(1.0):
-                            self._manage_cows_if_needed(target_hwnd, centers, box_h, force=True)
 
                 self.stop_event.wait(0.45)
             except Exception as exc:
