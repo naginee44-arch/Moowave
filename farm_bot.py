@@ -99,7 +99,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.1.2"
+APP_VERSION = "2.1.3"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 BREED_TO_BEEF = {
@@ -2417,7 +2417,7 @@ class FarmBotHUD:
                     )
                     time.sleep(1.0)
                 self.farm_close_pos = get_cursor_pos()
-                for sec in (4, 3, 2, 1):
+                for sec in (6, 5, 4, 3, 2, 1):
                     self._set_status(
                         f"[2/2] ปิด H แล้วกด T เปิดกระเป๋า เอาเมาส์ชี้ตรงกลาง 'ช่องฮอทคีย์ 1' ฝั่งซ้าย... ({sec} วิ)",
                         "#fb923c",
