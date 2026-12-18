@@ -84,7 +84,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.5.3"
+APP_VERSION = "1.5.4"
 BREED_TO_BEEF = {
     "Charolais": "A1",
     "Angus": "A2",
@@ -363,7 +363,7 @@ def right_click_at(x: int, y: int):
     time.sleep(0.05)
 
 
-def drag_from_to(x1: int, y1: int, x2: int, y2: int, steps: int = 12, duration: float = 0.35):
+def drag_from_to(x1: int, y1: int, x2: int, y2: int, steps: int = 8, duration: float = 0.22):
     """Smooth left-button drag from (x1, y1) to (x2, y2) for FiveM NUI inventory transfers."""
     user32.SetCursorPos(int(x1), int(y1))
     time.sleep(0.08)
@@ -455,15 +455,15 @@ def set_clipboard_text(text: str) -> bool:
 def paste_text_at(x: int, y: int, text: str):
     """Click an input box, clear it, and paste Unicode text (works for Thai & English in FiveM NUI)."""
     click_at(x, y, rest_pos=None)
-    time.sleep(0.12)
+    time.sleep(0.08)
     send_vk_combo(VK_CONTROL, VK_A)
     send_vk_key(VK_BACK)
-    time.sleep(0.08)
+    time.sleep(0.05)
     if text:
         set_clipboard_text(text)
-        time.sleep(0.05)
+        time.sleep(0.04)
         send_vk_combo(VK_CONTROL, VK_V)
-        time.sleep(0.30)
+        time.sleep(0.20)
 
 
 def click_and_restore(
@@ -2145,8 +2145,8 @@ class FarmBotHUD:
 
             # Open Red Locker (E)
             self._set_status(f"A1 เต็ม 10 -> กด E เปิดตู้แดงเช็กท้ายรถคันที่ {car_idx + 1}/{num_cars}...", "#f472b6")
-            send_scan_key(SCAN_E, hold=0.10)
-            time.sleep(1.0)
+            send_scan_key(SCAN_E, hold=0.08)
+            time.sleep(0.65)
 
             car_x = tc["car1"][0] + car_idx * tc["car_dx"]
             car_y = tc["car1"][1]
@@ -2156,12 +2156,12 @@ class FarmBotHUD:
                     "#94a3b8",
                 )
                 send_scan_key(SCAN_ESC)
-                time.sleep(0.55)
+                time.sleep(0.35)
                 continue
             right_click_at(car_x, car_y)
-            time.sleep(0.40)
+            time.sleep(0.28)
             click_at(car_x, car_y - tc["open_trunk_dy"], rest_pos=None)
-            time.sleep(1.10)
+            time.sleep(0.70)
 
             # Check trunk weight at bottom-right ('10 / 10 KG')
             w_txt = read_text_from_screen(*tc["weight_rect"])
@@ -2175,7 +2175,7 @@ class FarmBotHUD:
                         "#fbbf24",
                     )
                     send_scan_key(SCAN_ESC)
-                    time.sleep(0.60)
+                    time.sleep(0.35)
                     continue
                 move_qty = min(a1_count, max(1, int(free_kg)))
             else:
@@ -2183,7 +2183,7 @@ class FarmBotHUD:
 
             # Search 'A1 Beef' in Dual Inventory top-right Search bar
             paste_text_at(tc["dual_search"][0], tc["dual_search"][1], "A1 Beef")
-            time.sleep(0.50)
+            time.sleep(0.30)
 
             if has_item_in_slot(tc["left_slot1"][0], tc["left_slot1"][1]):
                 drag_from_to(
@@ -2192,15 +2192,15 @@ class FarmBotHUD:
                     tc["right_drop"][0],
                     tc["right_drop"][1],
                 )
-                time.sleep(0.40)
+                time.sleep(0.25)
                 # Confirm quantity dialog (if server prompts for amount)
                 set_clipboard_text(str(move_qty))
-                time.sleep(0.05)
+                time.sleep(0.04)
                 send_vk_combo(VK_CONTROL, VK_A)
                 send_vk_combo(VK_CONTROL, VK_V)
-                time.sleep(0.10)
+                time.sleep(0.08)
                 send_vk_key(VK_RETURN)
-                time.sleep(0.80)
+                time.sleep(0.50)
                 deposited = True
                 self._set_status(
                     f"ฝาก A1 Beef ({move_qty} ชิ้น) เข้าท้ายรถคันที่ {car_idx + 1} เรียบร้อยแล้ว!",
@@ -2209,9 +2209,9 @@ class FarmBotHUD:
 
             # Clear search bar & close Dual Inventory
             paste_text_at(tc["dual_search"][0], tc["dual_search"][1], "")
-            time.sleep(0.15)
+            time.sleep(0.10)
             send_scan_key(SCAN_ESC)
-            time.sleep(0.60)
+            time.sleep(0.40)
             if deposited:
                 break
 
@@ -2408,13 +2408,13 @@ class FarmBotHUD:
             return
         ctrl = self.overlay.get_farm_controls(shrunk=is_shrunk)
         click_at(ctrl["close_btn"][0], ctrl["close_btn"][1], rest_pos=None)
-        time.sleep(0.45)
+        time.sleep(0.30)
         # If still open (e.g. tall vs shrunk mismatch), try the alternate '×' position
         samples_after = [sample_button_color(x, y) for (x, y) in centers]
         if not is_farm_menu_closed(centers, samples_after, box_h):
             alt_ctrl = self.overlay.get_farm_controls(shrunk=not is_shrunk)
             click_at(alt_ctrl["close_btn"][0], alt_ctrl["close_btn"][1], rest_pos=None)
-            time.sleep(0.45)
+            time.sleep(0.30)
 
     def _open_inventory_clean(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int) -> bool:
         """
@@ -2422,22 +2422,22 @@ class FarmBotHUD:
         then press T to open WAVEVY INVENTORY. Returns True ONLY if inventory is confirmed open.
         """
         restore_window(fivem_hwnd)
-        time.sleep(0.25)
+        time.sleep(0.18)
         if self._is_inventory_open(fivem_hwnd):
             return True
 
         # Close Farm UI via its '×' close button so NUI releases focus cleanly back to GTA V
         self._close_farm_menu_safely(fivem_hwnd, centers, box_h)
 
-        send_scan_key(SCAN_T, hold=0.10)
-        time.sleep(0.95)
+        send_scan_key(SCAN_T, hold=0.08)
+        time.sleep(0.60)
         if self._is_inventory_open(fivem_hwnd):
             return True
 
-        # Retry once: click harmless spot, close Farm '×' again, press T
+        # Retry once: close Farm '×' again, press T
         self._close_farm_menu_safely(fivem_hwnd, centers, box_h)
-        send_scan_key(SCAN_T, hold=0.10)
-        time.sleep(0.95)
+        send_scan_key(SCAN_T, hold=0.08)
+        time.sleep(0.65)
         return self._is_inventory_open(fivem_hwnd)
 
     def _close_inventory_and_reopen_farm(self, fivem_hwnd, reopen_farm: bool = True):
@@ -2585,27 +2585,21 @@ class FarmBotHUD:
             self._set_status("เปิดกระเป๋า (T) ไม่ติดสำหรับเช็กวัว", "#f87171")
             return {}, {}, None
 
-        # 1) Check all Beef grades (A1 Beef, A2 Beef, A3 Beef, A4 Beef, A5 Beef) in one search
+        # 1) Check all Beef grades (A1..A5 Beef) in ONE fast row OCR call instead of 5 separate calls!
         beef_counts: dict[str, int] = {}
         paste_text_at(search_pos[0], search_pos[1], "Beef")
-        time.sleep(0.40)
-        for i in range(5):
-            if self.stop_event.is_set():
-                break
-            cx = slot1_pos[0] + i * slot_dx
-            cy = slot1_pos[1]
-            if not has_item_in_slot(cx, cy):
-                break
-            txt = read_text_from_screen(cx - 56, cy - 72, 114, 145)
-            m_grade = re.search(r"A\s*([1-5])", txt, re.IGNORECASE)
-            cnt = parse_stack_count(txt)
-            if m_grade and cnt is not None:
-                beef_counts[f"A{m_grade.group(1)}"] = cnt
+        time.sleep(0.25)
+        if has_item_in_slot(slot1_pos[0], slot1_pos[1]):
+            row_txt = read_text_from_screen(slot1_pos[0] - 58, slot1_pos[1] - 72, slot_dx * 5 + 16, 145)
+            counts_found = [int(m.group(1)) for m in re.finditer(r"(\d{1,3})\s*[|/Il!]\s*\d{1,3}", row_txt)]
+            grades_found = [f"A{g}" for g in re.findall(r"A\s*([1-5])", row_txt, re.IGNORECASE)]
+            for g_key, c_val in zip(grades_found, counts_found):
+                beef_counts[g_key] = c_val
 
-        # 2) Check Pet Food count
+        # 2) Check Pet Food count (1 fast call, or 0ms if empty)
         pet_food_count: int | None = None
         paste_text_at(search_pos[0], search_pos[1], "Pet Food")
-        time.sleep(0.35)
+        time.sleep(0.22)
         if not has_item_in_slot(slot1_pos[0], slot1_pos[1]):
             pet_food_count = 0
         else:
@@ -2614,30 +2608,22 @@ class FarmBotHUD:
             if parsed_pf is not None:
                 pet_food_count = parsed_pf
 
-        # 3) Check other Cow breeds (Cow Angus, Cow Brahman, and higher breeds)
+        # 3) Check all other Cow breeds (Cow Angus, Cow Brahman, ...) in ONE fast row OCR call!
         other_cows: dict[str, int] = {}
         paste_text_at(search_pos[0], search_pos[1], "Cow")
-        time.sleep(0.40)
-        for i in range(5):
-            if self.stop_event.is_set():
-                break
-            cx = slot1_pos[0] + i * slot_dx
-            cy = slot1_pos[1]
-            if not has_item_in_slot(cx, cy):
-                break
-            txt = read_text_from_screen(cx - 56, cy - 72, 114, 145)
-            if not txt:
-                continue
-            m_breed = re.search(r"cow\s+([A-Za-z]+)", txt, re.IGNORECASE)
-            cnt = parse_stack_count(txt)
-            if m_breed and cnt is not None and cnt > 0:
-                breed = m_breed.group(1).strip().capitalize()
-                other_cows[breed] = cnt
+        time.sleep(0.25)
+        if has_item_in_slot(slot1_pos[0], slot1_pos[1]):
+            cow_txt = read_text_from_screen(slot1_pos[0] - 58, slot1_pos[1] - 72, slot_dx * 5 + 16, 145)
+            counts_found = [int(m.group(1)) for m in re.finditer(r"(\d{1,3})\s*[|/Il!]\s*\d{1,3}", cow_txt)]
+            breeds_found = [b.strip().capitalize() for b in re.findall(r"cow\s+([A-Za-z]+)", cow_txt, re.IGNORECASE)]
+            for b_name, c_val in zip(breeds_found, counts_found):
+                if c_val > 0:
+                    other_cows[b_name] = c_val
 
         # Clear search bar before closing inventory
         if self._is_inventory_open(fivem_hwnd):
             paste_text_at(search_pos[0], search_pos[1], "")
-            time.sleep(0.15)
+            time.sleep(0.10)
         self._close_inventory_and_reopen_farm(fivem_hwnd, reopen_farm=True)
         return beef_counts, other_cows, pet_food_count
 
