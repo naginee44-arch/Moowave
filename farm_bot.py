@@ -84,7 +84,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.5.5"
+APP_VERSION = "1.5.6"
 BREED_TO_BEEF = {
     "Charolais": "A1",
     "Angus": "A2",
@@ -623,6 +623,10 @@ def classify_button(
     # 1) Green harvest button (100%)
     if g >= r + 25 and g >= b + 20 and g >= 80:
         return ("เก็บเกี่ยว", True, "#22c55e")
+
+    # 1.5) Red dead-cow button ('เก็บซาก')
+    if r >= 150 and r >= g + 50 and r >= b + 50:
+        return ("เก็บซาก", True, "#ef4444")
 
     # 2) Active colored/bright button (e.g. ให้อาหาร)
     # Ignore dark muted gray-navy variations of 'กำลังโต' (low saturation & dark)
@@ -2950,8 +2954,10 @@ class FarmBotHUD:
             if idx < len(centers) - 1:
                 time.sleep(0.35)
 
-        # Verify: if any slot is STILL 'ให้อาหาร' / 'เก็บเกี่ยว' (e.g. NUI swallowed 1st pass), click them again!
-        if not self.stop_event.wait(0.60):
+        # Verify up to 3 passes: never leave ANY unfed cow behind before minimizing!
+        for _retry in range(3):
+            if self.stop_event.wait(0.65):
+                return
             after_samples = [sample_button_color(x, y) for (x, y) in centers]
             still_ready = [
                 centers[i]
@@ -2962,13 +2968,14 @@ class FarmBotHUD:
                     sens,
                 )[1]
             ]
-            if still_ready:
-                for idx, (x, y) in enumerate(reversed(still_ready)):
-                    if self.stop_event.is_set():
-                        return
-                    click_at(x, y, rest_pos=rest_pos if idx == len(still_ready) - 1 else None)
-                    if idx < len(still_ready) - 1:
-                        time.sleep(0.35)
+            if not still_ready:
+                break
+            for idx, (x, y) in enumerate(reversed(still_ready)):
+                if self.stop_event.is_set():
+                    return
+                click_at(x, y, rest_pos=rest_pos if idx == len(still_ready) - 1 else None)
+                if idx < len(still_ready) - 1:
+                    time.sleep(0.35)
 
         self.click_count += len(centers)
         self.last_click_times = [time.time()] * len(centers)
@@ -3023,6 +3030,20 @@ class FarmBotHUD:
             period = max(5, int(self.timer_min_var.get()) * 60 + int(self.timer_sec_var.get()))
             self.next_timer_ts = time.time() + period
             self._set_status(f"ครบเวลา! กดครบ {len(centers)} ช่องแล้ว -> พับจอกลับ", "#4ade80")
+
+        # Final safety check: NEVER minimize if any slot is still ready ('ให้อาหาร' / 'เก็บเกี่ยว' / 'เก็บซาก')!
+        final_samples = [sample_button_color(x, y) for (x, y) in centers]
+        if any(
+            classify_button(
+                rgb,
+                self.base_colors[i] if i < len(self.base_colors) else (28, 35, 48),
+                sens,
+            )[1]
+            for i, rgb in enumerate(final_samples)
+        ):
+            self._minimized_for_cycle = False
+            self._set_status("ยังมีช่องที่ยังไม่ได้กด — เปิดจอค้างไว้กดต่อก่อน ไม่พับจอ!", "#fbbf24")
+            return
 
         # Only minimize FiveM & bot back if next timer is > 30s (if <= 30s, stay open & use button color detection!)
         remain_after = (self.next_timer_ts - time.time()) if self.next_timer_ts > 0 else 0
