@@ -84,7 +84,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.5.4"
+APP_VERSION = "1.5.5"
 BREED_TO_BEEF = {
     "Charolais": "A1",
     "Angus": "A2",
@@ -632,28 +632,31 @@ def classify_button(
     return ("กำลังโต", False, "#475569")
 
 
-def read_text_from_screen(x: int, y: int, w: int, h: int) -> str:
+def read_text_from_screen(x: int, y: int, w: int, h: int, invert: bool = False) -> str:
     """Capture a screen rectangle and recognize text using Windows built-in OCR."""
     if not os.path.exists(OCR_SCRIPT_PATH) or w < 20 or h < 10:
         return ""
     try:
+        cmd = [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            OCR_SCRIPT_PATH,
+            "-X",
+            str(int(x)),
+            "-Y",
+            str(int(y)),
+            "-W",
+            str(int(w)),
+            "-H",
+            str(int(h)),
+        ]
+        if invert:
+            cmd.append("-Invert")
         proc = subprocess.run(
-            [
-                "powershell",
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                OCR_SCRIPT_PATH,
-                "-X",
-                str(int(x)),
-                "-Y",
-                str(int(y)),
-                "-W",
-                str(int(w)),
-                "-H",
-                str(int(h)),
-            ],
+            cmd,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -667,14 +670,31 @@ def read_text_from_screen(x: int, y: int, w: int, h: int) -> str:
 
 
 def parse_stack_count(ocr_text: str) -> int | None:
-    """Parse inventory stack counts like '5|10', '10|10', '3|10' from OCR text."""
+    """
+    Parse inventory stack counts like '5|10', '30|60', or OCR-merged '5110'/'30160'
+    (Windows OCR frequently reads '|' as '1').
+    """
     if not ocr_text:
         return None
-    # Match 'N|10' (allowing common OCR confusions of '|' as '/', 'I', 'l', '!')
+    # 1) Explicit separator: 5|10, 30/60, 10I10
     m = re.search(r"(\d{1,3})\s*[|/Il!]\s*(\d{1,3})", ocr_text)
     if m:
         return int(m.group(1))
+    # 2) '|' misread as '1' before known stack caps (10, 60, 100): e.g. '30160' -> 30, '5110' -> 5, '10110' -> 10
+    m2 = re.search(r"(?<!\d)(\d{1,2})1(10|60|100)(?!\d)", ocr_text)
+    if m2:
+        return int(m2.group(1))
     return None
+
+
+def find_all_stack_counts(ocr_text: str) -> list[int]:
+    """Extract all inventory stack counts in left-to-right order from a row OCR string."""
+    if not ocr_text:
+        return []
+    results: list[int] = []
+    for m in re.finditer(r"(?<!\d)(\d{1,2})\s*(?:[|/Il!]\s*\d{1,3}|1(?:10|60|100))(?!\d)", ocr_text):
+        results.append(int(m.group(1)))
+    return results
 
 
 def parse_trunk_weight(ocr_text: str) -> tuple[float, float] | None:
@@ -2585,36 +2605,36 @@ class FarmBotHUD:
             self._set_status("เปิดกระเป๋า (T) ไม่ติดสำหรับเช็กวัว", "#f87171")
             return {}, {}, None
 
-        # 1) Check all Beef grades (A1..A5 Beef) in ONE fast row OCR call instead of 5 separate calls!
+        # 1) Check all Beef grades (A1..A5 Beef) in ONE fast inverted row OCR call!
         beef_counts: dict[str, int] = {}
         paste_text_at(search_pos[0], search_pos[1], "Beef")
         time.sleep(0.25)
         if has_item_in_slot(slot1_pos[0], slot1_pos[1]):
-            row_txt = read_text_from_screen(slot1_pos[0] - 58, slot1_pos[1] - 72, slot_dx * 5 + 16, 145)
-            counts_found = [int(m.group(1)) for m in re.finditer(r"(\d{1,3})\s*[|/Il!]\s*\d{1,3}", row_txt)]
+            row_txt = read_text_from_screen(slot1_pos[0] - 58, slot1_pos[1] - 72, slot_dx * 5 + 16, 145, invert=True)
+            counts_found = find_all_stack_counts(row_txt)
             grades_found = [f"A{g}" for g in re.findall(r"A\s*([1-5])", row_txt, re.IGNORECASE)]
             for g_key, c_val in zip(grades_found, counts_found):
                 beef_counts[g_key] = c_val
 
-        # 2) Check Pet Food count (1 fast call, or 0ms if empty)
+        # 2) Check Pet Food count using inverted top-strip OCR (reads '30|60' -> '30160' -> 30 reliably!)
         pet_food_count: int | None = None
         paste_text_at(search_pos[0], search_pos[1], "Pet Food")
         time.sleep(0.22)
         if not has_item_in_slot(slot1_pos[0], slot1_pos[1]):
             pet_food_count = 0
         else:
-            pf_txt = read_text_from_screen(slot1_pos[0] - 58, slot1_pos[1] - 72, 118, 145)
+            pf_txt = read_text_from_screen(slot1_pos[0] - 54, slot1_pos[1] - 68, 108, 42, invert=True)
             parsed_pf = parse_stack_count(pf_txt)
             if parsed_pf is not None:
                 pet_food_count = parsed_pf
 
-        # 3) Check all other Cow breeds (Cow Angus, Cow Brahman, ...) in ONE fast row OCR call!
+        # 3) Check all other Cow breeds (Cow Angus, Cow Brahman, ...) in ONE fast inverted row OCR call!
         other_cows: dict[str, int] = {}
         paste_text_at(search_pos[0], search_pos[1], "Cow")
         time.sleep(0.25)
         if has_item_in_slot(slot1_pos[0], slot1_pos[1]):
-            cow_txt = read_text_from_screen(slot1_pos[0] - 58, slot1_pos[1] - 72, slot_dx * 5 + 16, 145)
-            counts_found = [int(m.group(1)) for m in re.finditer(r"(\d{1,3})\s*[|/Il!]\s*\d{1,3}", cow_txt)]
+            cow_txt = read_text_from_screen(slot1_pos[0] - 58, slot1_pos[1] - 72, slot_dx * 5 + 16, 145, invert=True)
+            counts_found = find_all_stack_counts(cow_txt)
             breeds_found = [b.strip().capitalize() for b in re.findall(r"cow\s+([A-Za-z]+)", cow_txt, re.IGNORECASE)]
             for b_name, c_val in zip(breeds_found, counts_found):
                 if c_val > 0:

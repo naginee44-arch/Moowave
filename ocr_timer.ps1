@@ -2,7 +2,8 @@ param(
     [int]$X,
     [int]$Y,
     [int]$W,
-    [int]$H
+    [int]$H,
+    [switch]$Invert
 )
 
 $ErrorActionPreference = 'Stop'
@@ -41,11 +42,28 @@ $gRaw = [System.Drawing.Graphics]::FromImage($raw)
 $gRaw.CopyFromScreen($X, $Y, 0, 0, (New-Object System.Drawing.Size($W, $H)))
 $gRaw.Dispose()
 
-# Upscale 3x so small timer digits (e.g. 1:04, 0:44, 7:14) are crisp for OCR
-$scaled = New-Object System.Drawing.Bitmap(($W * 3), ($H * 3))
+# Upscale 3x so small timer/stack digits (e.g. 1:04, 30|60, 5|10) are crisp for OCR
+$pad = if ($Invert) { 24 } else { 0 }
+$sw = $W * 3
+$sh = $H * 3
+$scaled = New-Object System.Drawing.Bitmap(($sw + $pad * 2), ($sh + $pad * 2))
 $gScaled = [System.Drawing.Graphics]::FromImage($scaled)
+if ($Invert) {
+    $gScaled.Clear([System.Drawing.Color]::White)
+}
 $gScaled.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-$gScaled.DrawImage($raw, 0, 0, ($W * 3), ($H * 3))
+if ($Invert) {
+    $cm = New-Object System.Drawing.Imaging.ColorMatrix
+    $cm.Matrix00 = -1; $cm.Matrix11 = -1; $cm.Matrix22 = -1
+    $cm.Matrix40 = 1;  $cm.Matrix41 = 1;  $cm.Matrix42 = 1
+    $ia = New-Object System.Drawing.Imaging.ImageAttributes
+    $ia.SetColorMatrix($cm)
+    $destRect = New-Object System.Drawing.Rectangle($pad, $pad, $sw, $sh)
+    $gScaled.DrawImage($raw, $destRect, 0, 0, $W, $H, [System.Drawing.GraphicsUnit]::Pixel, $ia)
+    $ia.Dispose()
+} else {
+    $gScaled.DrawImage($raw, 0, 0, $sw, $sh)
+}
 $gScaled.Dispose()
 $raw.Dispose()
 
