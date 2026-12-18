@@ -33,6 +33,7 @@ jobs:
           --add-data "ocr_timer.ps1;."
           --add-data "assets\moowave.ico;assets"
           --add-data "assets\moowave_22.png;assets"
+          --add-data "assets\templates;assets\templates"
           farm_bot.py
 
       - name: Build MooWave_Setup.exe

@@ -13,6 +13,17 @@ import tkinter as tk
 from tkinter import messagebox
 import winsound
 
+try:
+    import cv2  # type: ignore[import-not-found]
+    import numpy as np  # type: ignore[import-not-found]
+    from PIL import ImageGrab  # type: ignore[import-not-found]
+    HAS_CV2 = True
+except Exception:
+    cv2 = None
+    np = None
+    ImageGrab = None
+    HAS_CV2 = False
+
 # ---------------------------------------------------------------------------
 # DPI Awareness (must be set before creating Tk or querying screen coords)
 # ---------------------------------------------------------------------------
@@ -87,7 +98,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.6.1"
+APP_VERSION = "2.0.0"
 BREED_TO_BEEF = {
     "Charolais": "A1",
     "Angus": "A2",
@@ -110,6 +121,7 @@ except Exception:
 LEGACY_CONFIG_PATH = os.path.join(EXE_DIR, "config.json")
 
 OCR_SCRIPT_PATH = os.path.join(RESOURCE_DIR, "ocr_timer.ps1")
+TEMPLATES_DIR = os.path.join(RESOURCE_DIR, "assets", "templates")
 ICON_ICO_PATH = os.path.join(RESOURCE_DIR, "assets", "moowave.ico")
 ICON_PNG_22_PATH = os.path.join(RESOURCE_DIR, "assets", "moowave_22.png")
 CREATE_NO_WINDOW = 0x08000000
@@ -939,6 +951,99 @@ def is_charolais_icon(ov_x: int, ov_w: int, ctrl_y: int) -> bool:
     finally:
         user32.ReleaseDC(0, hdc)
     return hits >= 5
+
+
+_TEMPLATE_CACHE: dict[str, object] = {}
+
+
+def _load_template(name: str):
+    if not HAS_CV2:
+        return None
+    if name in _TEMPLATE_CACHE:
+        return _TEMPLATE_CACHE[name]
+    path = os.path.join(TEMPLATES_DIR, name)
+    if not os.path.exists(path):
+        return None
+    try:
+        # Unicode-safe image load on Windows
+        data = np.fromfile(path, dtype=np.uint8)
+        img = cv2.imdecode(data, cv2.IMREAD_COLOR)
+        _TEMPLATE_CACHE[name] = img
+        return img
+    except Exception:
+        return None
+
+
+def find_template_in_rect(
+    template_name: str, x: int, y: int, w: int, h: int, threshold: float = 0.65
+) -> tuple[int, int, float] | None:
+    """
+    Multi-scale OpenCV template match inside screen rect (x, y, w, h).
+    Returns (abs_center_x, abs_center_y, confidence) or None.
+    Fast (~15ms), zero OCR dependency!
+    """
+    if not HAS_CV2 or w < 30 or h < 30:
+        return None
+    tpl = _load_template(template_name)
+    if tpl is None:
+        return None
+    try:
+        shot = ImageGrab.grab(bbox=(int(x), int(y), int(x + w), int(y + h)), all_screens=True)
+        hay = cv2.cvtColor(np.array(shot), cv2.COLOR_RGB2BGR)
+        hh, hw = hay.shape[:2]
+        th, tw = tpl.shape[:2]
+        best_val = -1.0
+        best_center: tuple[int, int] | None = None
+        for scale in (0.80, 0.90, 1.0, 1.10, 1.25):
+            nw, nh = int(tw * scale), int(th * scale)
+            if nw < 16 or nh < 16 or nw >= hw or nh >= hh:
+                continue
+            resized = tpl if scale == 1.0 else cv2.resize(tpl, (nw, nh), interpolation=cv2.INTER_AREA)
+            res = cv2.matchTemplate(hay, resized, cv2.TM_CCOEFF_NORMED)
+            _min_v, max_v, _min_loc, max_loc = cv2.minMaxLoc(res)
+            if max_v > best_val:
+                best_val = float(max_v)
+                best_center = (int(x + max_loc[0] + nw // 2), int(y + max_loc[1] + nh // 2))
+        if best_center is not None and best_val >= threshold:
+            return (best_center[0], best_center[1], best_val)
+    except Exception:
+        pass
+    return None
+
+
+def read_trunk_bar_ratio(fivem_hwnd) -> float | None:
+    """
+    1ms pixel check of the 20-segment glowing cyan capacity bar at the bottom-right
+    of WAVEVY Dual Trunk UI (x=0.785..0.900, y=0.938). Returns 0.0..1.0 (e.g. 1.0 = 10/10 KG FULL).
+    """
+    frect = get_window_rect(fivem_hwnd)
+    if not frect:
+        return None
+    fx, fy, fw, fh = frect
+    y_mid = int(fy + fh * 0.938)
+    x_start = fx + fw * 0.785
+    x_end = fx + fw * 0.900
+    hdc = user32.GetDC(0)
+    filled = 0
+    try:
+        for i in range(20):
+            px = int(round(x_start + (x_end - x_start) * (i / 19.0)))
+            hit = False
+            for dy in (-3, 0, 3):
+                cref = gdi32.GetPixel(hdc, px, y_mid + dy)
+                if cref == -1 or cref == 0xFFFFFFFF:
+                    continue
+                r = cref & 0xFF
+                g = (cref >> 8) & 0xFF
+                b = (cref >> 16) & 0xFF
+                if b > 155 and g > 115 and r < 95:
+                    hit = True
+                    break
+            if hit:
+                filled += 1
+    finally:
+        user32.ReleaseDC(0, hdc)
+    return filled / 20.0
 
 
 def is_car_ready(car_x: int, car_y: int) -> bool:
@@ -2361,32 +2466,55 @@ class FarmBotHUD:
             click_at(car_x, car_y - tc["open_trunk_dy"], rest_pos=None)
             time.sleep(0.70)
 
-            # Check trunk weight at bottom-right ('10 / 10 KG')
-            w_txt = read_text_from_screen(*tc["weight_rect"])
-            weight = parse_trunk_weight(w_txt)
-            if weight is not None:
-                used_kg, max_kg = weight
-                free_kg = max(0.0, max_kg - used_kg)
-                if free_kg < 0.9:
-                    self._set_status(
-                        f"ท้ายรถคันที่ {car_idx + 1} เต็มแล้ว ({used_kg:.0f}/{max_kg:.0f} KG) -> ลองคันถัดไป",
-                        "#fbbf24",
-                    )
-                    send_scan_key(SCAN_ESC)
-                    time.sleep(0.35)
-                    continue
-                move_qty = min(a1_count, max(1, int(free_kg)))
+            # Check trunk capacity via fast 1ms 20-segment blue bar first (NO OCR needed!), fallback to OCR
+            bar_ratio = read_trunk_bar_ratio(fivem_hwnd)
+            if bar_ratio is not None and bar_ratio >= 0.92:
+                self._set_status(
+                    f"ท้ายรถคันที่ {car_idx + 1} เต็มแล้ว (แถบฟ้า {int(bar_ratio * 100)}%) -> ลองคันถัดไป",
+                    "#fbbf24",
+                )
+                send_scan_key(SCAN_ESC)
+                time.sleep(0.35)
+                continue
+
+            if bar_ratio is not None:
+                free_kg = max(1, int(round((1.0 - bar_ratio) * 10.0)))
+                move_qty = min(a1_count, free_kg)
             else:
-                move_qty = a1_count
+                w_txt = read_text_from_screen(*tc["weight_rect"])
+                weight = parse_trunk_weight(w_txt)
+                if weight is not None:
+                    used_kg, max_kg = weight
+                    free_kg_f = max(0.0, max_kg - used_kg)
+                    if free_kg_f < 0.9:
+                        self._set_status(
+                            f"ท้ายรถคันที่ {car_idx + 1} เต็มแล้ว ({used_kg:.0f}/{max_kg:.0f} KG) -> ลองคันถัดไป",
+                            "#fbbf24",
+                        )
+                        send_scan_key(SCAN_ESC)
+                        time.sleep(0.35)
+                        continue
+                    move_qty = min(a1_count, max(1, int(free_kg_f)))
+                else:
+                    move_qty = a1_count
 
             # Search 'A1 Beef' in Dual Inventory top-right Search bar
             paste_text_at(tc["dual_search"][0], tc["dual_search"][1], "A1 Beef")
             time.sleep(0.30)
 
-            if has_item_in_slot(tc["left_slot1"][0], tc["left_slot1"][1]):
+            # Locate A1 Beef icon via OpenCV template matching first, fallback to calibrated left_slot1
+            src_x, src_y = tc["left_slot1"]
+            frect_now = get_window_rect(fivem_hwnd)
+            if frect_now:
+                fx, fy, fw, fh = frect_now
+                m_a1 = find_template_in_rect("a1_beef.png", fx + int(fw * 0.10), fy + int(fh * 0.15), int(fw * 0.42), int(fh * 0.45), threshold=0.62)
+                if m_a1 is not None:
+                    src_x, src_y = m_a1[0], m_a1[1]
+
+            if has_item_in_slot(src_x, src_y):
                 drag_from_to(
-                    tc["left_slot1"][0],
-                    tc["left_slot1"][1],
+                    src_x,
+                    src_y,
                     tc["right_drop"][0],
                     tc["right_drop"][1],
                 )
@@ -2779,10 +2907,17 @@ class FarmBotHUD:
             self._set_status("เปิดกระเป๋า (T) ไม่ติดสำหรับเช็กวัว", "#f87171")
             return {}, {}, None
 
-        # 1) Check all Beef grades (A1..A5 Beef) — per-slot isolated top/bottom strips (~35ms each, no icon noise!)
+        # 1) Check all Beef grades (A1..A5 Beef) — OpenCV locks onto exact A1 icon + per-slot top/bottom strips
         beef_counts: dict[str, int] = {}
         paste_text_at(search_pos[0], search_pos[1], "Beef")
         time.sleep(0.25)
+        row_x, row_y, row_w, row_h = slot1_pos[0] - 60, slot1_pos[1] - 70, slot_dx * 5 + 20, 145
+        m_a1 = find_template_in_rect("a1_beef.png", row_x, row_y, row_w, row_h, threshold=0.62)
+        if m_a1 is not None:
+            top_txt = read_text_from_screen(m_a1[0] - 52, m_a1[1] - 66, 104, 38, invert=True)
+            cnt = parse_stack_count(top_txt)
+            if cnt is not None:
+                beef_counts["A1"] = cnt
         for i in range(5):
             if self.stop_event.is_set():
                 break
@@ -2797,11 +2932,17 @@ class FarmBotHUD:
             if m_grade and cnt is not None:
                 beef_counts[f"A{m_grade.group(1)}"] = cnt
 
-        # 2) Check Pet Food count using inverted top-strip OCR (~35ms)
+        # 2) Check Pet Food count — OpenCV locks onto exact Pet Food icon first!
         pet_food_count: int | None = None
         paste_text_at(search_pos[0], search_pos[1], "Pet Food")
         time.sleep(0.22)
-        if not has_item_in_slot(slot1_pos[0], slot1_pos[1]):
+        m_pf = find_template_in_rect("pet_food.png", row_x, row_y, 200, row_h, threshold=0.60)
+        if m_pf is not None:
+            pf_txt = read_text_from_screen(m_pf[0] - 52, m_pf[1] - 66, 104, 38, invert=True)
+            parsed_pf = parse_stack_count(pf_txt)
+            if parsed_pf is not None:
+                pet_food_count = parsed_pf
+        elif not has_item_in_slot(slot1_pos[0], slot1_pos[1]):
             pet_food_count = 0
         else:
             pf_txt = read_text_from_screen(slot1_pos[0] - 52, slot1_pos[1] - 66, 104, 38, invert=True)
@@ -2809,10 +2950,17 @@ class FarmBotHUD:
             if parsed_pf is not None:
                 pet_food_count = parsed_pf
 
-        # 3) Check all other Cow breeds (Cow Angus, Cow Brahman, ...) — per-slot isolated top/bottom strips (~35ms each)
+        # 3) Check all other Cow breeds — OpenCV locks onto exact Angus & Brahman icons + OCR for any others!
         other_cows: dict[str, int] = {}
         paste_text_at(search_pos[0], search_pos[1], "Cow")
         time.sleep(0.25)
+        for breed_name, tpl_file in (("Angus", "cow_angus.png"), ("Brahman", "cow_brahman.png")):
+            m_cow = find_template_in_rect(tpl_file, row_x, row_y, row_w, row_h, threshold=0.60)
+            if m_cow is not None:
+                top_txt = read_text_from_screen(m_cow[0] - 52, m_cow[1] - 66, 104, 38, invert=True)
+                cnt = parse_stack_count(top_txt)
+                if cnt is not None and cnt > 0:
+                    other_cows[breed_name] = cnt
         for i in range(5):
             if self.stop_event.is_set():
                 break
@@ -2820,12 +2968,15 @@ class FarmBotHUD:
             cy = slot1_pos[1]
             if not has_item_in_slot(cx, cy):
                 break
-            top_txt = read_text_from_screen(cx - 52, cy - 66, 104, 38, invert=True)
             bot_txt = read_text_from_screen(cx - 54, cy + 24, 108, 38, invert=True)
             m_breed = re.search(r"cow\s+([A-Za-z]+)", bot_txt, re.IGNORECASE)
-            cnt = parse_stack_count(top_txt)
-            if m_breed and cnt is not None and cnt > 0:
-                other_cows[m_breed.group(1).strip().capitalize()] = cnt
+            if m_breed:
+                bname = m_breed.group(1).strip().capitalize()
+                if bname not in other_cows:
+                    top_txt = read_text_from_screen(cx - 52, cy - 66, 104, 38, invert=True)
+                    cnt = parse_stack_count(top_txt)
+                    if cnt is not None and cnt > 0:
+                        other_cows[bname] = cnt
 
         # Clear search bar before closing inventory
         if self._is_inventory_open(fivem_hwnd):
@@ -2907,7 +3058,15 @@ class FarmBotHUD:
                     or is_charolais_icon(self.overlay.x, self.overlay.w, ctrl["buy_btn"][1])
                 )
             else:
-                is_hit = (target_breed.lower() in low) or (len(key_prefix) >= 4 and key_prefix in low)
+                tpl_map = {"angus": "cow_angus.png", "brahman": "cow_brahman.png"}
+                tpl_hit = False
+                if target_breed.lower() in tpl_map:
+                    ic_x = int(self.overlay.x + 0.035 * self.overlay.w)
+                    ic_y = int(ctrl["buy_btn"][1] - 0.035 * self.overlay.w)
+                    ic_w = int(0.075 * self.overlay.w)
+                    ic_h = int(0.070 * self.overlay.w)
+                    tpl_hit = find_template_in_rect(tpl_map[target_breed.lower()], ic_x, ic_y, ic_w, ic_h, threshold=0.58) is not None
+                is_hit = tpl_hit or (target_breed.lower() in low) or (len(key_prefix) >= 4 and key_prefix in low)
             if is_hit:
                 matched = True
                 break
