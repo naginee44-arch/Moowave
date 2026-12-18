@@ -99,7 +99,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.1.3"
+APP_VERSION = "2.1.4"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 BREED_TO_BEEF = {
@@ -1101,18 +1101,18 @@ def read_trunk_bar_ratio(fivem_hwnd) -> float | None:
     return filled / 20.0
 
 
-def is_car_ready(car_x: int, car_y: int) -> bool:
+def is_car_ready(car_x: int, car_y: int) -> str:
     """
-    Check the top-right status badge of a Garage vehicle card:
-    - Cyan-blue ('พร้อมใช้งาน') -> True
-    - Red ('ไม่พร้อมใช้งาน') or empty -> False
+    Check the status badge of a Garage vehicle card around (car_x, car_y).
+    Wide vertical scan (-220..+40) works whether the user calibrated the top, middle, or bottom of the card!
+    Returns 'ready' (cyan 'พร้อมใช้งาน'), 'not_ready' (red 'ไม่พร้อมใช้งาน'), or 'unknown'.
     """
     hdc = user32.GetDC(0)
     cyan_hits = 0
     red_hits = 0
     try:
-        for dy in range(-85, -30, 3):
-            for dx in range(0, 95, 3):
+        for dy in range(-220, 40, 4):
+            for dx in range(-40, 140, 4):
                 cref = gdi32.GetPixel(hdc, int(car_x + dx), int(car_y + dy))
                 if cref == -1 or cref == 0xFFFFFFFF:
                     continue
@@ -1125,7 +1125,11 @@ def is_car_ready(car_x: int, car_y: int) -> bool:
                     red_hits += 1
     finally:
         user32.ReleaseDC(0, hdc)
-    return cyan_hits >= 3 and cyan_hits > red_hits
+    if red_hits >= 4 and red_hits > cyan_hits:
+        return "not_ready"
+    if cyan_hits >= 3:
+        return "ready"
+    return "unknown"
 
 
 def has_item_in_slot(cx: int, cy: int) -> bool:
@@ -2594,14 +2598,14 @@ class FarmBotHUD:
             "car1": car1,
             "car_dx": int(fw * 0.175),
             "open_trunk_dy": int(fh * 0.015),
-            "dual_search": (rect.left + int(fw * 0.90), rect.top + int(fh * 0.105)),
+            "dual_search": (rect.left + int(fw * 0.805), rect.top + int(fh * 0.195)),
             "left_slot1": left_slot1,
             "right_drop": right_drop,
             "weight_rect": (
-                rect.left + int(fw * 0.87),
-                rect.top + int(fh * 0.89),
-                int(fw * 0.11),
-                int(fh * 0.07),
+                rect.left + int(fw * 0.74),
+                rect.top + int(fh * 0.78),
+                int(fw * 0.22),
+                int(fh * 0.17),
             ),
         }
 
@@ -2617,6 +2621,7 @@ class FarmBotHUD:
         tc = self._get_trunk_coords(fivem_hwnd)
         num_cars = max(1, int(self.trunk_cars_var.get()))
         deposited = False
+        full_trunks = 0
 
         for car_idx in range(num_cars):
             if not manual_test and self.stop_event.is_set():
@@ -2637,7 +2642,8 @@ class FarmBotHUD:
 
             car_x = tc["car1"][0] + car_idx * tc["car_dx"]
             car_y = tc["car1"][1]
-            if not is_car_ready(car_x, car_y):
+            car_state = is_car_ready(car_x, car_y)
+            if car_state == "not_ready":
                 self._set_status(
                     f"รถคันที่ {car_idx + 1} ไม่พร้อมใช้งาน (สีแดง) -> ข้ามไปคันถัดไป",
                     "#94a3b8",
@@ -2650,37 +2656,24 @@ class FarmBotHUD:
             click_at(car_x, car_y - tc["open_trunk_dy"], rest_pos=None)
             time.sleep(0.70)
 
-            # Check trunk capacity via fast 1ms 20-segment blue bar first (NO OCR needed!), fallback to OCR
-            bar_ratio = read_trunk_bar_ratio(fivem_hwnd)
-            if bar_ratio is not None and bar_ratio >= 0.92:
-                self._set_status(
-                    f"ท้ายรถคันที่ {car_idx + 1} เต็มแล้ว (แถบฟ้า {int(bar_ratio * 100)}%) -> ลองคันถัดไป",
-                    "#fbbf24",
-                )
-                send_scan_key(SCAN_ESC)
-                time.sleep(0.35)
-                continue
-
-            if bar_ratio is not None:
-                free_kg = max(1, int(round((1.0 - bar_ratio) * 10.0)))
-                move_qty = min(a1_count, free_kg)
+            # Check trunk weight via fast 40ms inverted OCR ('0 / 10 KG' or '10 / 10 KG')
+            w_txt = read_text_from_screen(*tc["weight_rect"], invert=True)
+            weight = parse_trunk_weight(w_txt)
+            if weight is not None:
+                used_kg, max_kg = weight
+                free_kg_f = max(0.0, max_kg - used_kg)
+                if free_kg_f < 0.9:
+                    full_trunks += 1
+                    self._set_status(
+                        f"ท้ายรถคันที่ {car_idx + 1} เต็มแล้ว ({used_kg:.0f}/{max_kg:.0f} KG) -> ลองคันถัดไป",
+                        "#fbbf24",
+                    )
+                    send_scan_key(SCAN_ESC)
+                    time.sleep(0.35)
+                    continue
+                move_qty = min(a1_count, max(1, int(free_kg_f)))
             else:
-                w_txt = read_text_from_screen(*tc["weight_rect"])
-                weight = parse_trunk_weight(w_txt)
-                if weight is not None:
-                    used_kg, max_kg = weight
-                    free_kg_f = max(0.0, max_kg - used_kg)
-                    if free_kg_f < 0.9:
-                        self._set_status(
-                            f"ท้ายรถคันที่ {car_idx + 1} เต็มแล้ว ({used_kg:.0f}/{max_kg:.0f} KG) -> ลองคันถัดไป",
-                            "#fbbf24",
-                        )
-                        send_scan_key(SCAN_ESC)
-                        time.sleep(0.35)
-                        continue
-                    move_qty = min(a1_count, max(1, int(free_kg_f)))
-                else:
-                    move_qty = a1_count
+                move_qty = a1_count
 
             # Search 'A1 Beef' in Dual Inventory top-right Search bar
             paste_text_at(tc["dual_search"][0], tc["dual_search"][1], "A1 Beef")
@@ -2726,8 +2719,11 @@ class FarmBotHUD:
                 break
 
         if not deposited:
-            self.all_trunks_full = True
-            self._set_status("ท้ายรถทุกคันเต็มแล้ว (10/10 KG) — ไม่สามารถฝาก A1 เพิ่มได้", "#fbbf24")
+            if full_trunks > 0:
+                self.all_trunks_full = True
+                self._set_status("ท้ายรถทุกคันเต็มแล้ว (10/10 KG) — ไม่สามารถฝาก A1 เพิ่มได้", "#fbbf24")
+            else:
+                self._set_status("เปิดท้ายรถไม่สำเร็จ (ลองยืนชิดตู้แดง + ตั้งจุดตู้แดงชี้กลางรูปรถคันที่ 1)", "#f87171")
 
         # Reopen Farm menu (H)
         _sh, parsed_farm = self._detect_farm_panel_state()
@@ -2923,9 +2919,9 @@ class FarmBotHUD:
         if parsed_farm is None and is_farm_menu_closed(centers, samples_now, box_h):
             return
 
-        # 1) Use user-calibrated '×' button first (exact, 100% deterministic!)
+        # 1) Use user-calibrated '×' button first (guard: '×' is always on the right side of the Farm panel!)
         cal_close, _hb1, _hb_dy = self._get_eat_coords(fivem_hwnd)
-        if cal_close is not None:
+        if cal_close is not None and cal_close[0] >= self.overlay.x + int(self.overlay.w * 0.65):
             # Wake NUI focus inside the Farm header bar to the left of '×' so click is never swallowed
             click_at(max(40, cal_close[0] - 260), cal_close[1], rest_pos=None)
             time.sleep(0.14)
