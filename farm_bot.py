@@ -84,7 +84,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.5.1"
 BREED_TO_BEEF = {
     "Charolais": "A1",
     "Angus": "A2",
@@ -2338,16 +2338,43 @@ class FarmBotHUD:
     # Smart Inventory: Auto-Eat (T) & Cow Manager (A1 Beef / Breeds / Buy)
     # -----------------------------------------------------------------------
     def _is_inventory_open(self, fivem_hwnd) -> bool:
-        """Check whether WAVEVY INVENTORY is currently open on screen via OCR of its top tab bar."""
-        search_pos, _slot1_pos, _slot_dx, _use_btn_dy = self._get_inv_coords(fivem_hwnd)
-        # Top category bar spans left of Search... ('ALL DRUG FASHION WEAPON FIGHTING FOOD KEY Search')
+        """
+        Check whether WAVEVY INVENTORY is currently open on screen:
+        1) Fast 1ms pixel check for the glowing cyan 'ALL' tab pill directly at (slot1_x, search_y)
+        2) Fallback OCR check on the top tab bar (requiring >=1 match, handling 'FOOO' for 'FOOD').
+        """
+        search_pos, slot1_pos, _slot_dx, _use_btn_dy = self._get_inv_coords(fivem_hwnd)
+        # 1) Fast cyan-pill check at (slot1_pos[0], search_pos[1])
+        hdc = user32.GetDC(0)
+        cyan_hits = 0
+        try:
+            for dy in range(-12, 13, 3):
+                for dx in range(-45, 46, 4):
+                    cref = gdi32.GetPixel(hdc, int(slot1_pos[0] + dx), int(search_pos[1] + dy))
+                    if cref == -1 or cref == 0xFFFFFFFF:
+                        continue
+                    r = cref & 0xFF
+                    g = (cref >> 8) & 0xFF
+                    b = (cref >> 16) & 0xFF
+                    if b > 165 and g > 125 and r < 90:
+                        cyan_hits += 1
+        finally:
+            user32.ReleaseDC(0, hdc)
+        if cyan_hits >= 15:
+            return True
+
+        # 2) Fallback OCR on top category bar
         rx = max(0, search_pos[0] - 540)
         ry = max(0, search_pos[1] - 24)
         txt = read_text_from_screen(rx, ry, 620, 48).lower()
         if not txt:
             return False
-        hits = sum(1 for kw in ("drug", "fashion", "weapon", "fighting", "food", "search") if kw in txt)
-        return hits >= 2
+        hits = sum(
+            1
+            for kw in ("drug", "fashion", "weapon", "fighting", "food", "fooo", "key", "search")
+            if kw in txt
+        )
+        return hits >= 1
 
     def _close_stuck_inventory_if_open(self, fivem_hwnd, force: bool = False) -> bool:
         """If WAVEVY INVENTORY is left open, press ESC to close it and press H to reopen Farm menu."""
