@@ -57,6 +57,8 @@ user32.CloseClipboard.argtypes = []
 user32.CloseClipboard.restype = wintypes.BOOL
 
 # Win32 Constants
+VK_LBUTTON = 0x01
+VK_RBUTTON = 0x02
 VK_END = 0x23
 VK_BACK = 0x08
 VK_RETURN = 0x0D
@@ -99,7 +101,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.2.2"
+APP_VERSION = "2.2.3"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 BREED_TO_BEEF = {
@@ -1809,6 +1811,7 @@ class FarmBotHUD:
         self.auto_open_h_var = tk.BooleanVar(value=True)
         self.auto_minimize_var = tk.BooleanVar(value=False)
         self.stop_after_harvest_var = tk.BooleanVar(value=False)
+        self.polite_mouse_var = tk.BooleanVar(value=False)
         self.auto_eat_var = tk.BooleanVar(value=False)
         self.hunger_thresh_var = tk.IntVar(value=10)
         self.auto_manage_cows_var = tk.BooleanVar(value=False)
@@ -2133,6 +2136,22 @@ class FarmBotHUD:
             selectcolor="#0f172a",
             activebackground="#111827",
             activeforeground="#4ade80",
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="left")
+
+        r2b3 = tk.Frame(self.drawer, bg="#111827")
+        r2b3.pack(fill="x", pady=(0, 6))
+
+        tk.Checkbutton(
+            r2b3,
+            text="เตือน + รอปล่อยคลิกเมาส์ก่อนดึงเมาส์ (กันขัดจังหวะตอนเล่นเกมอื่นอีกจอ)",
+            variable=self.polite_mouse_var,
+            command=self._save_config,
+            bg="#111827",
+            fg="#fbbf24",
+            selectcolor="#0f172a",
+            activebackground="#111827",
+            activeforeground="#fbbf24",
             font=("Segoe UI", 9, "bold"),
         ).pack(side="left")
 
@@ -3125,6 +3144,8 @@ class FarmBotHUD:
                 return False
             return self.stop_event.wait(sec)
 
+        if not manual_test and not self._wait_polite_before_steal("กินข้าว"):
+            return False
         restore_window(fivem_hwnd)
         time.sleep(0.15)
         rx, ry, rw, rh = self.hunger_overlay.get_scan_rect()
@@ -3601,6 +3622,49 @@ class FarmBotHUD:
         self.root.after(150, lambda m=msg: messagebox.showinfo(f"{APP_NAME} — ครบโควต้าแล้ว!", m))
         return True
 
+    def _wait_polite_before_steal(self, action_label: str = "กดให้อาหาร") -> bool:
+        """
+        When 'polite_mouse_var' is enabled and user is focused in another window/game:
+        1) Play a short warning beep + show 2s countdown heads-up.
+        2) Wait until BOTH Left & Right mouse buttons are released (up to 6s extra, 8s max total)
+           so we never yank the mouse mid-shot / mid-drag in another game!
+        Returns False if aborted by stop_event, else True.
+        """
+        if not self.polite_mouse_var.get():
+            return True
+        fg_title = get_foreground_window_title().lower()
+        if "fivem" in fg_title or "moowave" in fg_title:
+            return True
+
+        try:
+            winsound.Beep(880, 120)
+        except Exception:
+            try:
+                winsound.MessageBeep(winsound.MB_OK)
+            except Exception:
+                pass
+
+        self._set_status(f"🔔 อีก 2 วิจะดึงเมาส์ไป{action_label} (รอปล่อยคลิกเมาส์)...", "#fbbf24")
+        if self.stop_event.wait(2.0):
+            return False
+
+        # Wait up to 6s more if user is actively holding left or right mouse button
+        deadline = time.time() + 6.0
+        idle_since = 0.0
+        while time.time() < deadline and not self.stop_event.is_set():
+            l_down = bool(user32.GetAsyncKeyState(VK_LBUTTON) & 0x8000)
+            r_down = bool(user32.GetAsyncKeyState(VK_RBUTTON) & 0x8000)
+            if not l_down and not r_down:
+                if idle_since == 0.0:
+                    idle_since = time.time()
+                elif (time.time() - idle_since) >= 0.25:
+                    break
+            else:
+                idle_since = 0.0
+            if self.stop_event.wait(0.08):
+                return False
+        return not self.stop_event.is_set()
+
     def _check_stop_after_harvest(self, fivem_hwnd) -> bool:
         """
         When 'หยุดบอทหลังเก็บผลผลิตครบ 1 รอบ' is enabled and at least one animal was harvested
@@ -3656,6 +3720,8 @@ class FarmBotHUD:
         was_bot_min = self._bot_minimized
 
         self._update_timer_badge("⏱ ปลุกเกม...")
+        if not self._wait_polite_before_steal("ปลุก FiveM ให้อาหาร"):
+            return
         self._set_status("ครบเวลา! กำลังปลุก FiveM ขึ้นมาให้อาหาร...", "#fbbf24")
 
         restore_window(fivem_hwnd)
@@ -3980,6 +4046,8 @@ class FarmBotHUD:
                         # Guard: don't click if Farm menu is actually closed (e.g. bright ground/grass)
                         if not is_farm_menu_closed(centers, samples, box_h, footer_samples=footer_samples):
                             self.closed_streak = 0
+                            if not self._wait_polite_before_steal(to_click[0][2]):
+                                break
                             click_all_and_restore(
                                 [pt for (_i, pt, _lb, _col) in to_click],
                                 rest_pos=rest_pos,
@@ -4169,6 +4237,7 @@ class FarmBotHUD:
             "auto_open_h": bool(self.auto_open_h_var.get()),
             "auto_minimize": bool(self.auto_minimize_var.get()),
             "stop_after_harvest": bool(self.stop_after_harvest_var.get()),
+            "polite_mouse": bool(self.polite_mouse_var.get()),
             "auto_eat": bool(self.auto_eat_var.get()),
             "hunger_thresh": int(self.hunger_thresh_var.get()),
             "hunger_x": self.hunger_overlay.x,
@@ -4242,6 +4311,8 @@ class FarmBotHUD:
                 self.auto_minimize_var.set(bool(data["auto_minimize"]))
             if "stop_after_harvest" in data:
                 self.stop_after_harvest_var.set(bool(data["stop_after_harvest"]))
+            if "polite_mouse" in data:
+                self.polite_mouse_var.set(bool(data["polite_mouse"]))
             if "auto_eat" in data:
                 self.auto_eat_var.set(bool(data["auto_eat"]))
                 self.hunger_overlay.set_visible(bool(data["auto_eat"]))
