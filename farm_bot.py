@@ -97,12 +97,14 @@ SCAN_E = 0x12
 SCAN_T = 0x14
 SCAN_H = 0x23  # Hardware scan code for 'H' key (works in FiveM / DirectInput)
 SCAN_SPACE = 0x39  # Hardware scan code for Spacebar (fishing skill-check)
+VK_SPACE = 0x20
+VK_E = 0x45
 CF_UNICODETEXT = 13
 GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.3.6"
+APP_VERSION = "2.3.7"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -552,6 +554,34 @@ def send_scan_key(scan_code: int, hold: float = 0.07):
     time.sleep(hold)
     user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
     time.sleep(0.06)
+
+
+def send_key_both(vk_code: int, scan_code: int, hold: float = 0.045):
+    """
+    Send a key with BOTH Virtual-Key (wVk) and hardware Scan Code (wScan).
+    Works reliably for BOTH FiveM Chromium NUI (keydown) and GTA V DirectInput!
+    """
+    extra = ctypes.c_ulong(0)
+    down = INPUT(
+        type=INPUT_KEYBOARD,
+        ki=KEYBDINPUT(vk_code, scan_code, 0, 0, ctypes.pointer(extra)),
+    )
+    up = INPUT(
+        type=INPUT_KEYBOARD,
+        ki=KEYBDINPUT(vk_code, scan_code, KEYEVENTF_KEYUP, 0, ctypes.pointer(extra)),
+    )
+    user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(INPUT))
+    time.sleep(hold)
+    user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
+    time.sleep(0.03)
+
+
+def send_space_key(hold: float = 0.045):
+    send_key_both(VK_SPACE, SCAN_SPACE, hold=hold)
+
+
+def send_hold_e(hold: float = 1.35):
+    send_key_both(VK_E, SCAN_E, hold=hold)
 
 
 def send_vk_key(vk_code: int, hold: float = 0.04):
@@ -1906,10 +1936,17 @@ def detect_fishing_wheel(
     valid = best_s >= 30.0
     med_s = float(np.median(best_s[valid])) if bool(np.any(valid)) else 80.0
     med_h = float(np.median(best_h[valid])) if bool(np.any(valid)) else 95.0
+    med_v = float(np.median(best_v[valid])) if bool(np.any(valid)) else 110.0
     # OpenCV Hue is circular in [0, 180)
     dh = np.minimum(np.abs(best_h - med_h), 180.0 - np.abs(best_h - med_h))
     s_hi = max(float(sat_thresh) + 5.0, med_s + 42.0)
-    t_mask = (best_v >= 75.0) & ((best_s >= s_hi) | ((best_s >= 95.0) & (dh >= 20.0)))
+    v_hi = max(150.0, med_v + 48.0)
+    # Catch: (1) vivid high-sat arc, (2) hue-contrasting arc, OR (3) bright pastel arc (e.g. light lavender/yellow)
+    t_mask = (best_v >= 75.0) & (
+        (best_s >= s_hi)
+        | ((best_s >= 80.0) & (dh >= 18.0))
+        | ((best_v >= v_hi) & (best_s >= 55.0))
+    )
 
     if needle_angle is not None:
         na_int = int(round(needle_angle))
@@ -3497,26 +3534,32 @@ class FarmBotHUD:
         last_wheel_ts = time.time()
         last_e_ts = 0.0
 
-        # Immediately hold E (1.25s) on bot start to enter fishing mode right away!
+        def _do_hold_e(reason: str):
+            nonlocal last_e_ts, last_wheel_ts
+            fivem_hwnd = find_fivem_window()
+            if not fivem_hwnd:
+                self._set_status("🎣 ไม่พบหน้าต่าง FiveM สำหรับกด E", "#f87171")
+                return
+            prev_hwnd = user32.GetForegroundWindow()
+            was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
+            self._set_status(reason, "#38bdf8")
+            if not was_in_fivem:
+                restore_window(fivem_hwnd)
+                time.sleep(0.12)
+            send_hold_e(hold=1.35)
+            if not was_in_fivem and prev_hwnd and prev_hwnd != fivem_hwnd:
+                time.sleep(0.06)
+                focus_window(prev_hwnd)
+            last_e_ts = time.time()
+            last_wheel_ts = last_e_ts
+            self._set_status("🎣 กด E ค้างเหวี่ยงเบ็ดแล้ว! กำลังรอวงตกปลาขึ้น...", "#4ade80")
+
+        # Immediately hold E (1.35s) on bot start to enter fishing mode right away!
         if bool(self.fish_auto_e_var.get()) and not self.stop_event.is_set():
             cx0, cy0, rad0 = self.fish_overlay.get_wheel_circle()
             vis0, _, _ = detect_fishing_wheel(cx0, cy0, rad0, sat_thresh=int(self.fish_sat_var.get()))
             if not vis0:
-                target_hwnd0 = get_root_window_at(cx0, cy0)
-                if "fivem" in get_window_title(target_hwnd0).lower():
-                    prev_hwnd0 = user32.GetForegroundWindow()
-                    was_in_fivem0 = "fivem" in get_window_title(prev_hwnd0).lower()
-                    self._set_status("🎣 เริ่มบอทตกปลา -> กด E ค้างเพื่อเหวี่ยงเบ็ด...", "#38bdf8")
-                    if not was_in_fivem0:
-                        focus_window(target_hwnd0)
-                        time.sleep(0.06)
-                    send_scan_key(SCAN_E, hold=1.25)
-                    if not was_in_fivem0 and prev_hwnd0:
-                        time.sleep(0.05)
-                        focus_window(prev_hwnd0)
-                    last_e_ts = time.time()
-                    last_wheel_ts = last_e_ts
-                    self._set_status("🎣 เหวี่ยงเบ็ดแล้ว! กำลังรอวงตกปลาขึ้น...", "#4ade80")
+                _do_hold_e("🎣 เริ่มบอทตกปลา -> กด E ค้าง (1.35 วิ) เพื่อเหวี่ยงเบ็ด...")
 
         while not self.stop_event.is_set():
             try:
@@ -3543,47 +3586,22 @@ class FarmBotHUD:
                             self.root.after(0, lambda v=h_pct: self.hunger_overlay.set_value(v))
                             thresh = int(self.hunger_thresh_var.get())
                             if h_pct <= thresh and (now - self.last_eat_ts) >= 45.0:
-                                target_hwnd = get_root_window_at(cx, cy)
-                                if "fivem" in get_window_title(target_hwnd).lower():
+                                fivem_hwnd = find_fivem_window()
+                                if fivem_hwnd:
                                     self._set_status(
                                         f"🎣 หิว {h_pct}% (≤{thresh}%) -> เปิดกระเป๋ากินข้าวก่อนตกปลาต่อ...",
                                         "#f97316",
                                     )
-                                    self._auto_eat_food(target_hwnd, [], 30, reopen_farm=False)
+                                    self._auto_eat_food(fivem_hwnd, [], 30, reopen_farm=False)
                                     if auto_e and not self.stop_event.is_set():
                                         time.sleep(0.55)
-                                        prev_hwnd = user32.GetForegroundWindow()
-                                        was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
-                                        if not was_in_fivem:
-                                            focus_window(target_hwnd)
-                                            time.sleep(0.06)
-                                        send_scan_key(SCAN_E, hold=1.25)
-                                        if not was_in_fivem and prev_hwnd:
-                                            time.sleep(0.05)
-                                            focus_window(prev_hwnd)
-                                        last_e_ts = time.time()
+                                        _do_hold_e("🎣 กินข้าวเสร็จแล้ว -> กด E ค้างเข้าตกปลาต่อ...")
                                     last_wheel_ts = time.time()
                                     continue
 
-                    # If no wheel appeared for idle_e_sec (e.g. missed SPACE and exited fishing), press E to re-enter!
+                    # If no wheel appeared for idle_e_sec (e.g. missed SPACE and exited fishing), hold E to re-enter!
                     if auto_e and (now - last_wheel_ts) >= idle_e_sec and (now - last_e_ts) >= idle_e_sec:
-                        target_hwnd = get_root_window_at(cx, cy)
-                        if "fivem" in get_window_title(target_hwnd).lower():
-                            prev_hwnd = user32.GetForegroundWindow()
-                            was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
-                            if not was_in_fivem:
-                                focus_window(target_hwnd)
-                                time.sleep(0.06)
-                            send_scan_key(SCAN_E, hold=1.25)
-                            if not was_in_fivem and prev_hwnd:
-                                time.sleep(0.05)
-                                focus_window(prev_hwnd)
-                            last_e_ts = time.time()
-                            last_wheel_ts = last_e_ts
-                            self._set_status(
-                                f"🎣 ไม่พบวงตกปลาเกิน {idle_e_sec} วิ -> กด E เข้าตกปลาใหม่ให้แล้ว!",
-                                "#fbbf24",
-                            )
+                        _do_hold_e(f"🎣 ไม่พบวงตกปลาเกิน {idle_e_sec} วิ -> กด E ค้างเข้าตกปลาใหม่...")
                     self.stop_event.wait(0.05)
                     continue
 
@@ -3615,14 +3633,14 @@ class FarmBotHUD:
                         if _angle_in_arc(pred_deg, arc_start, arc_len, margin=margin) or _angle_in_arc(
                             needle_deg, arc_start, arc_len, margin=margin
                         ):
-                            target_hwnd = get_root_window_at(cx, cy)
+                            fivem_hwnd = find_fivem_window()
                             prev_hwnd = user32.GetForegroundWindow()
                             was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
-                            if not was_in_fivem and "fivem" in get_window_title(target_hwnd).lower():
-                                focus_window(target_hwnd)
+                            if not was_in_fivem and fivem_hwnd:
+                                focus_window(fivem_hwnd)
                                 time.sleep(0.015)
-                            send_scan_key(SCAN_SPACE, hold=0.045)
-                            if not was_in_fivem and prev_hwnd:
+                            send_space_key(hold=0.045)
+                            if not was_in_fivem and prev_hwnd and prev_hwnd != fivem_hwnd:
                                 time.sleep(0.025)
                                 focus_window(prev_hwnd)
                             last_press_ts = time.time()
