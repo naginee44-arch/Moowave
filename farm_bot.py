@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.3.9"
+APP_VERSION = "2.4.0"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -1853,13 +1853,13 @@ def detect_fishing_wheel(
     cy: int,
     radius: int,
     sat_thresh: int = 125,
+    need_target: bool = True,
 ) -> tuple[bool, float | None, tuple[float, float] | None]:
     """
-    Color-agnostic detector for circular fishing skill-check wheels.
-    Works for ANY needle color (green, red, yellow, cyan, purple, ...)
-    and ANY target zone color/position around the ring.
-
-    Returns (wheel_visible, needle_angle_deg, target_arc=(start_deg, span_deg)).
+    Ultra-fast color-agnostic detector for circular fishing skill-check wheels.
+    Works for ANY needle color and ANY target zone color (orange, lavender, dark blue,
+    dark purple, green, red, yellow, ...).
+    When need_target=False (arc already locked for this round), skips ring scan for max FPS!
     """
     if not (HAS_CV2 and ImageGrab is not None and np is not None and _FISH_COS is not None):
         return (False, None, None)
@@ -1882,19 +1882,7 @@ def detect_fishing_wheel(
     hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
     lcx, lcy = pad, pad
 
-    # 1) Check dark circular wheel background (0.50R..0.76R) AND bright white 'SPACE' text at center!
-    #    Requiring white 'SPACE' pixels prevents dark night ocean/sky from faking a visible wheel.
-    bg_radii = np.linspace(0.50 * R, 0.76 * R, 5)
-    dark_count = 0
-    total_bg = 0
-    for r in bg_radii:
-        xs = np.clip(np.round(lcx + r * _FISH_COS[::4]).astype(int), 0, hw - 1)
-        ys = np.clip(np.round(lcy + r * _FISH_SIN[::4]).astype(int), 0, hh - 1)
-        dark_count += int(np.count_nonzero(hsv[ys, xs, 2] < 85))
-        total_bg += len(xs)
-    if total_bg == 0 or (dark_count / total_bg) < 0.42:
-        return (False, None, None)
-
+    # 1) Fast center white 'SPACE' text check + dark background check
     cx0 = max(0, int(lcx - 0.42 * R))
     cx1 = min(hw, int(lcx + 0.42 * R))
     cy0 = max(0, int(lcy - 0.20 * R))
@@ -1904,14 +1892,25 @@ def detect_fishing_wheel(
     if white_px < 22:
         return (False, None, None)
 
-    # 2) Detect spinning needle on inner shaft (0.45R .. 0.72R) — ANY vivid color!
-    inner_radii = np.linspace(0.45 * R, 0.72 * R, 12)
+    bg_radii = np.linspace(0.50 * R, 0.76 * R, 4)
+    dark_count = 0
+    total_bg = 0
+    for r in bg_radii:
+        xs = np.clip(np.round(lcx + r * _FISH_COS[::6]).astype(int), 0, hw - 1)
+        ys = np.clip(np.round(lcy + r * _FISH_SIN[::6]).astype(int), 0, hh - 1)
+        dark_count += int(np.count_nonzero(hsv[ys, xs, 2] < 85))
+        total_bg += len(xs)
+    if total_bg == 0 or (dark_count / total_bg) < 0.42:
+        return (False, None, None)
+
+    # 2) Detect spinning needle on inner shaft (0.45R .. 0.70R) — ANY vivid color!
+    inner_radii = np.linspace(0.45 * R, 0.70 * R, 10)
     needle_score = np.zeros(360, dtype=np.int16)
-    s_need = max(75, int(sat_thresh) - 20)
+    s_need = max(75, int(sat_thresh) - 30)
     for r in inner_radii:
         xs = np.clip(np.round(lcx + r * _FISH_COS).astype(int), 0, hw - 1)
         ys = np.clip(np.round(lcy + r * _FISH_SIN).astype(int), 0, hh - 1)
-        needle_score += ((hsv[ys, xs, 1] >= s_need) & (hsv[ys, xs, 2] >= 90)).astype(np.int16)
+        needle_score += ((hsv[ys, xs, 1] >= s_need) & (hsv[ys, xs, 2] >= 85)).astype(np.int16)
 
     needle_runs = [
         (st, ln)
@@ -1920,7 +1919,6 @@ def detect_fishing_wheel(
     ]
     needle_angle: float | None = None
     if needle_runs:
-        # Pick run with highest peak score
         best = max(
             needle_runs,
             key=lambda run: int(
@@ -1929,13 +1927,14 @@ def detect_fishing_wheel(
         )
         needle_angle = (best[0] + (best[1] - 1) / 2.0) % 360.0
 
-    # 3) Detect target zone arc:
-    #    Primary: Inward thick band (0.77R .. 0.88R) — ONLY the thick colored target arc
-    #    sticks inward past the thin dark teal ring -> exact degree precision for orange,
-    #    lavender, purple, green, yellow, red, etc.!
+    if not need_target:
+        return (True, needle_angle, None)
+
+    # 3) Primary: strictly inward band (0.76R .. 0.86R) inside the thin teal ring ->
+    #    catches orange, lavender, dark blue, dark purple, neon purple, green, red!
     band_v = np.zeros(360, dtype=np.float32)
     band_s = np.zeros(360, dtype=np.float32)
-    for r in np.linspace(0.80 * R, 0.96 * R, 10):
+    for r in np.linspace(0.76 * R, 0.86 * R, 7):
         xs = np.clip(np.round(lcx + r * _FISH_COS).astype(int), 0, hw - 1)
         ys = np.clip(np.round(lcy + r * _FISH_SIN).astype(int), 0, hh - 1)
         v = hsv[ys, xs, 2].astype(np.float32)
@@ -1945,7 +1944,7 @@ def detect_fishing_wheel(
         band_s = np.where(upd, s, band_s)
 
     med_bv = float(np.median(band_v))
-    t_mask = (band_v >= max(95.0, med_bv + 52.0)) & (band_s >= 50.0)
+    t_mask = (band_v >= max(75.0, med_bv + 35.0)) & (band_s >= 45.0)
     if needle_angle is not None:
         na_int = int(round(needle_angle))
         for d in range(-12, 13):
@@ -1959,12 +1958,12 @@ def detect_fishing_wheel(
     target_runs = [
         (st, ln)
         for (st, ln) in _find_circular_runs(bridged)
-        if 14 <= ln <= 95
+        if 12 <= ln <= 95
     ]
 
-    # Fallback: Outer ring Hue/Sat contrast (0.85R .. 1.04R) for thin 3px target arcs
+    # Fallback: Outer ring Hue/Sat contrast (0.84R .. 1.02R) for ultra-thin 3px arcs
     if not target_runs:
-        ring_radii = np.linspace(0.85 * R, 1.04 * R, 12)
+        ring_radii = np.linspace(0.84 * R, 1.02 * R, 10)
         best_s = np.zeros(360, dtype=np.float32)
         best_h = np.zeros(360, dtype=np.float32)
         best_v = np.zeros(360, dtype=np.float32)
@@ -1974,16 +1973,16 @@ def detect_fishing_wheel(
             s = hsv[ys, xs, 1].astype(np.float32)
             v = hsv[ys, xs, 2].astype(np.float32)
             hh_val = hsv[ys, xs, 0].astype(np.float32)
-            upd = (v >= 70) & (s > best_s)
+            upd = (v >= 65) & (s > best_s)
             best_s = np.where(upd, s, best_s)
             best_h = np.where(upd, hh_val, best_h)
             best_v = np.where(upd, v, best_v)
-        valid = best_s >= 30.0
+        valid = best_s >= 25.0
         med_s = float(np.median(best_s[valid])) if bool(np.any(valid)) else 80.0
         med_h = float(np.median(best_h[valid])) if bool(np.any(valid)) else 95.0
         dh = np.minimum(np.abs(best_h - med_h), 180.0 - np.abs(best_h - med_h))
-        s_hi = max(float(sat_thresh) + 5.0, med_s + 42.0)
-        t_mask2 = (best_v >= 75.0) & ((best_s >= s_hi) | ((best_s >= 90.0) & (dh >= 20.0)))
+        s_hi = max(115.0, med_s + 28.0)
+        t_mask2 = (best_v >= 70.0) & ((best_s >= s_hi) | ((best_s >= 75.0) & (dh >= 14.0)))
         if needle_angle is not None:
             na_int = int(round(needle_angle))
             for d in range(-12, 13):
@@ -1991,7 +1990,7 @@ def detect_fishing_wheel(
         target_runs = [
             (st, ln)
             for (st, ln) in _find_circular_runs(t_mask2)
-            if 14 <= ln <= 95
+            if 12 <= ln <= 95
         ]
 
     target_arc: tuple[float, float] | None = None
@@ -2232,7 +2231,7 @@ class FarmBotHUD:
         self.timer_sec_var = tk.IntVar(value=20)
         self.mode_var = tk.StringVar(value="farm")  # "farm" or "fish"
         self.fish_level_var = tk.IntVar(value=1)
-        self.fish_lead_ms_var = tk.IntVar(value=20)
+        self.fish_lead_ms_var = tk.IntVar(value=45)
         self.fish_sat_var = tk.IntVar(value=125)
         self.fish_auto_e_var = tk.BooleanVar(value=True)
         self.fish_idle_e_sec_var = tk.IntVar(value=18)
@@ -2620,7 +2619,7 @@ class FarmBotHUD:
         self.fish_lv_lbl.pack(side="left", padx=(0, 8))
 
         tk.Label(r_fish, text="ล่วงหน้า(ms):", bg="#111827", fg="#e2e8f0", font=("Segoe UI", 9)).pack(side="left")
-        tk.Spinbox(r_fish, from_=0, to=90, increment=5, width=4, textvariable=self.fish_lead_ms_var).pack(
+        tk.Spinbox(r_fish, from_=0, to=150, increment=5, width=4, textvariable=self.fish_lead_ms_var).pack(
             side="left", padx=(3, 8)
         )
 
@@ -3562,11 +3561,12 @@ class FarmBotHUD:
     def _fishing_loop(self):
         """High-speed (~60-100 FPS) color-agnostic circular fishing skill-check loop with auto-E recast."""
         cached_arc: tuple[float, float] | None = None
+        cached_arc_hits = 0
         cached_arc_ts = 0.0
         prev_needle: float | None = None
         prev_ts = 0.0
         moved_frames = 0
-        omega = 120.0  # clockwise angular velocity (deg/sec)
+        omega = 150.0  # clockwise angular velocity (deg/sec)
         last_press_ts = 0.0
         last_wheel_ts = time.time()
         last_e_ts = 0.0
@@ -3606,14 +3606,19 @@ class FarmBotHUD:
                 auto_e = bool(self.fish_auto_e_var.get())
                 idle_e_sec = max(5, int(self.fish_idle_e_sec_var.get()))
 
-                visible, needle_deg, arc = detect_fishing_wheel(cx, cy, radius, sat_thresh=sat_thresh)
+                # Once target arc is confirmed for 2 frames, skip ring scan for 2x faster needle tracking!
+                need_target = (cached_arc is None) or (cached_arc_hits < 2)
+                visible, needle_deg, arc = detect_fishing_wheel(
+                    cx, cy, radius, sat_thresh=sat_thresh, need_target=need_target
+                )
                 now = time.time()
 
                 if not visible:
                     cached_arc = None
+                    cached_arc_hits = 0
                     prev_needle = None
                     moved_frames = 0
-                    omega = 120.0
+                    omega = 150.0
 
                     # Auto-Eat check between fishing skill-checks (never interrupts an active 5s wheel!)
                     if self.auto_eat_var.get() and (now - self.last_hunger_check_ts) >= 8.0:
@@ -3647,28 +3652,31 @@ class FarmBotHUD:
 
                 if arc is not None:
                     cached_arc = arc
+                    cached_arc_hits += 1
                     cached_arc_ts = now
-                elif cached_arc is not None and (now - cached_arc_ts) > 1.2:
+                elif cached_arc is not None and (now - cached_arc_ts) > 5.5:
                     cached_arc = None
+                    cached_arc_hits = 0
 
                 if needle_deg is not None:
                     if prev_needle is not None:
                         dt = now - prev_ts
-                        if 0.004 <= dt <= 0.15:
+                        if 0.003 <= dt <= 0.15:
                             # Needle always spins clockwise (positive delta in screen coords)
                             d_ang = (needle_deg - prev_needle) % 360.0
-                            if 0.4 < d_ang <= 90.0:
+                            if 0.3 < d_ang <= 90.0:
                                 moved_frames += 1
                                 inst_omega = d_ang / dt
                                 if inst_omega <= 720.0:
-                                    omega = 0.65 * inst_omega + 0.35 * omega
+                                    omega = 0.70 * inst_omega + 0.30 * omega
                     prev_needle = needle_deg
                     prev_ts = now
 
-                    # Only fire SPACE once the needle is confirmed actively spinning clockwise!
+                    # Fire SPACE right as predicted needle crosses the leading edge of target arc!
                     if moved_frames >= 2 and cached_arc is not None and (now - last_press_ts) >= 0.45:
                         arc_start, arc_len = cached_arc
-                        margin = min(7.0, arc_len * 0.22)
+                        # Small 2-deg margin + predictive lead_ms -> hits dead-center instead of late!
+                        margin = min(2.0, arc_len * 0.10)
                         pred_deg = (needle_deg + omega * (lead_ms / 1000.0)) % 360.0
                         if _angle_in_arc(pred_deg, arc_start, arc_len, margin=margin) or _angle_in_arc(
                             needle_deg, arc_start, arc_len, margin=margin
@@ -3678,27 +3686,27 @@ class FarmBotHUD:
                             was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
                             if not was_in_fivem and fivem_hwnd:
                                 focus_window(fivem_hwnd)
-                                time.sleep(0.015)
-                            send_space_key(hold=0.055)
+                                time.sleep(0.010)
+                            send_space_key(hold=0.050)
                             if not was_in_fivem and prev_hwnd and prev_hwnd != fivem_hwnd:
-                                time.sleep(0.025)
+                                time.sleep(0.020)
                                 focus_window(prev_hwnd)
                             last_press_ts = time.time()
                             self.click_count += 1
                             cached_arc = None
+                            cached_arc_hits = 0
                             prev_needle = None
                             moved_frames = 0
-                            omega = 120.0
+                            omega = 150.0
                             self.root.after(0, self.fish_overlay.flash_hit)
                             self._set_status(
-                                f"🎣 กด SPACE! (เข็ม {int(needle_deg)}° | แถบ {int(arc_start)}°..{int((arc_start + arc_len) % 360)}°)",
+                                f"🎣 กด SPACE! (เข็ม {int(needle_deg)}° -> คาด {int(pred_deg)}° | เป้า {int(arc_start)}°..{int((arc_start + arc_len) % 360)}°)",
                                 "#22c55e",
                             )
-                            self.stop_event.wait(0.28)
+                            self.stop_event.wait(0.25)
                             continue
 
-                # ~80-100 FPS polling while wheel is active
-                time.sleep(0.008)
+                # Zero artificial sleep while wheel is active -> maximum FPS & minimum latency!
             except Exception as exc:
                 self._set_status(f"Fishing error: {exc}", "#f87171")
                 self.stop_event.wait(0.2)
