@@ -99,7 +99,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.1.6"
+APP_VERSION = "2.1.7"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 BREED_TO_BEEF = {
@@ -3780,6 +3780,25 @@ class FarmBotHUD:
                     # If we have an active timer, keep counting down even while FiveM is minimized/covered!
                     if (auto_ocr or timer_mode) and self.next_timer_ts > 0:
                         remain = self.next_timer_ts - now
+                        # Wake FiveM + bot 30s early so instant 0.15s button-color detection catches every change!
+                        if color_mode and remain <= 30:
+                            fivem_hwnd = (
+                                self.last_fivem_hwnd
+                                if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd))
+                                else find_fivem_window()
+                            )
+                            if fivem_hwnd:
+                                self._minimized_for_cycle = False
+                                self.root.after(0, self._restore_bot)
+                                restore_window(fivem_hwnd)
+                                self._set_status(
+                                    f"เหลือ {max(0, int(remain))} วิ (≤30 วิ) -> ปลุก FiveM ขึ้นมารอจับสีปุ่ม + อ่านเวลาใหม่!",
+                                    "#38bdf8",
+                                )
+                                if auto_ocr:
+                                    self.last_ocr_sync_ts = 0.0
+                                self.stop_event.wait(1.0)
+                                continue
                         if remain <= 0:
                             self._wake_feed_and_minimize(centers, rest_pos, box_h, auto_ocr, auto_minimize)
                             self.stop_event.wait(0.5)
@@ -3965,14 +3984,15 @@ class FarmBotHUD:
                 else:
                     self.closed_streak = 0
 
-                # Auto-minimize FiveM + bot ONLY when NO buttons are ready AND timer > 30s
+                # Auto-minimize FiveM + bot ONLY when NO buttons are ready AND timer > 35s
+                # (5s hysteresis above the 30s early-wake threshold so it never ping-pongs)
                 if (
                     auto_minimize
                     and not any_color_ready
                     and not self._minimized_for_cycle
                     and (auto_ocr or timer_mode)
                     and self.next_timer_ts > 0
-                    and (self.next_timer_ts - now) > 30
+                    and (self.next_timer_ts - now) > 35
                 ):
                     self._minimized_for_cycle = True
                     mm, ss = divmod(int(self.next_timer_ts - now), 60)
