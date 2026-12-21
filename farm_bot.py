@@ -102,9 +102,10 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.3.1"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
+DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
 BREED_TO_BEEF = {
     "Charolais": "A1",
     "Angus": "A2",
@@ -2131,6 +2132,8 @@ class FarmBotHUD:
         self.mode_var = tk.StringVar(value="farm")  # "farm" or "fish"
         self.fish_lead_ms_var = tk.IntVar(value=20)
         self.fish_sat_var = tk.IntVar(value=125)
+        self.fish_auto_e_var = tk.BooleanVar(value=True)
+        self.fish_idle_e_sec_var = tk.IntVar(value=18)
         self.next_timer_ts = 0.0
         self.last_ocr_attempt = 0.0
         self.ocr_in_progress = False
@@ -2159,6 +2162,7 @@ class FarmBotHUD:
         # FiveM-window-relative ratios (built-in WAVEVY defaults -> zero setup needed!)
         self.ov_rel: tuple[float, float, float, float] | None = DEFAULT_OV_REL
         self.hunger_rel: tuple[float, float] | None = DEFAULT_HUNGER_REL
+        self.fish_rel: tuple[float, float, float] | None = DEFAULT_FISH_REL
         self.inv_search_rel: tuple[float, float] | None = None
         self.inv_slot1_rel: tuple[float, float] | None = None
         self.farm_close_rel: tuple[float, float] | None = None
@@ -2501,8 +2505,26 @@ class FarmBotHUD:
 
         tk.Label(r_fish, text="ความไวสี(S):", bg="#111827", fg="#e2e8f0", font=("Segoe UI", 9)).pack(side="left")
         tk.Spinbox(r_fish, from_=70, to=200, increment=5, width=4, textvariable=self.fish_sat_var).pack(
-            side="left", padx=(4, 0)
+            side="left", padx=(4, 10)
         )
+
+        tk.Checkbutton(
+            r_fish,
+            text="กด E ใหม่เมื่อหลุด:",
+            variable=self.fish_auto_e_var,
+            command=self._save_config,
+            bg="#111827",
+            fg="#4ade80",
+            selectcolor="#0f172a",
+            activebackground="#111827",
+            activeforeground="#4ade80",
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="left")
+
+        tk.Spinbox(r_fish, from_=5, to=90, increment=1, width=3, textvariable=self.fish_idle_e_sec_var).pack(
+            side="left", padx=(2, 2)
+        )
+        tk.Label(r_fish, text="วิ", bg="#111827", fg="#4ade80", font=("Segoe UI", 9)).pack(side="left")
 
         r2c = tk.Frame(self.drawer, bg="#111827")
         r2c.pack(fill="x", pady=(0, 6))
@@ -2685,10 +2707,38 @@ class FarmBotHUD:
             (self.hunger_overlay.y - fy) / fh,
         )
 
+    def _capture_fish_rel(self):
+        """Record FishingOverlay position/size relative to FiveM's live window rect."""
+        frect = self._get_current_fivem_rect()
+        if not frect:
+            return
+        fx, fy, fw, fh = frect
+        self.fish_rel = (
+            (self.fish_overlay.x - fx) / fw,
+            (self.fish_overlay.y - fy) / fh,
+            self.fish_overlay.size / fh,
+        )
+
+    def _snap_fish_to_fivem(self):
+        frect = self._get_current_fivem_rect()
+        if not frect or self.fish_rel is None:
+            return
+        fx, fy, fw, fh = frect
+        rx, ry, rsz = self.fish_rel
+        self.fish_overlay.set_geometry(
+            int(round(fx + rx * fw)),
+            int(round(fy + ry * fh)),
+            int(round(rsz * fh)),
+        )
+
     def _poll_fivem_anchor(self):
-        """Auto-snap 5-slot overlay & hunger overlay to follow FiveM window if moved/resized/reopened."""
+        """Auto-snap 5-slot overlay, hunger overlay & fishing circle to follow FiveM window if moved/resized/reopened."""
         try:
-            if not self._bot_minimized and not self.overlay._drag_mode:
+            if (
+                not self._bot_minimized
+                and not self.overlay._drag_mode
+                and not self.fish_overlay._drag_mode
+            ):
                 frect = self._get_current_fivem_rect()
                 if frect and frect != self._last_fivem_rect:
                     fx, fy, fw, fh = frect
@@ -2707,6 +2757,13 @@ class FarmBotHUD:
                             int(round(fx + hx * fw)),
                             int(round(fy + hy * fh)),
                         )
+                    if self.fish_rel is not None:
+                        frx, fry, frsz = self.fish_rel
+                        self.fish_overlay.set_geometry(
+                            int(round(fx + frx * fw)),
+                            int(round(fy + fry * fh)),
+                            int(round(frsz * fh)),
+                        )
         except Exception:
             pass
         self.root.after(800, self._poll_fivem_anchor)
@@ -2723,8 +2780,9 @@ class FarmBotHUD:
         self._save_config()
 
     def _on_fish_moved(self):
+        self._capture_fish_rel()
         self._save_config()
-        self._set_status("อัปเดตตำแหน่งวงตกปลาแล้ว — กด ▶ เริ่มบอท ได้เลย", "#38bdf8")
+        self._set_status("อัปเดตตำแหน่งวงตกปลาแล้ว (ผูกตามกรอบ FiveM อัตโนมัติ)", "#38bdf8")
 
     def toggle_mode(self):
         if self.running:
@@ -2739,10 +2797,11 @@ class FarmBotHUD:
             self.mode_btn.config(text="🎣 ตกปลา", bg="#0c4a6e", fg="#7dd3fc")
             self.overlay.win.withdraw()
             self.hunger_overlay.set_visible(False)
+            self._snap_fish_to_fivem()
             self.fish_overlay.set_visible(True)
             self.fish_overlay.set_locked(False)
             self.lock_btn.config(text="🔓 จัดวางกรอบ", bg="#1e293b", fg="#e2e8f0")
-            self._set_status("โหมดตกปลา — ลากวงกลมสีฟ้าให้ตรงวงตกปลา แล้วกด ▶ เริ่มบอท (จับทุกสี!)", "#38bdf8")
+            self._set_status("โหมดตกปลา — วงกลมผูกตามกรอบ FiveM อัตโนมัติ (ลากปรับละเอียดได้ แล้วกด ▶ เริ่มบอท)", "#38bdf8")
         else:
             self.mode_btn.config(text="🐄 ฟาร์ม", bg="#0f172a", fg="#38bdf8")
             self.fish_overlay.set_visible(False)
@@ -3362,19 +3421,23 @@ class FarmBotHUD:
         self._set_status("หยุดทำงานแล้ว (กด '🔓 แก้ตำแหน่ง' เพื่อขยับกรอบ)", "#94a3b8")
 
     def _fishing_loop(self):
-        """High-speed (~60-100 FPS) color-agnostic circular fishing skill-check loop."""
+        """High-speed (~60-100 FPS) color-agnostic circular fishing skill-check loop with auto-E recast."""
         cached_arc: tuple[float, float] | None = None
         cached_arc_ts = 0.0
         prev_needle: float | None = None
         prev_ts = 0.0
-        omega = 0.0  # angular velocity (deg/sec)
+        omega = 120.0  # clockwise angular velocity (deg/sec)
         last_press_ts = 0.0
+        last_wheel_ts = time.time()
+        last_e_ts = 0.0
 
         while not self.stop_event.is_set():
             try:
                 cx, cy, radius = self.fish_overlay.get_wheel_circle()
                 sat_thresh = int(self.fish_sat_var.get())
                 lead_ms = int(self.fish_lead_ms_var.get())
+                auto_e = bool(self.fish_auto_e_var.get())
+                idle_e_sec = max(5, int(self.fish_idle_e_sec_var.get()))
 
                 visible, needle_deg, arc = detect_fishing_wheel(cx, cy, radius, sat_thresh=sat_thresh)
                 now = time.time()
@@ -3382,9 +3445,30 @@ class FarmBotHUD:
                 if not visible:
                     cached_arc = None
                     prev_needle = None
-                    omega = 0.0
+                    omega = 120.0
+                    # If no wheel appeared for idle_e_sec (e.g. missed SPACE and exited fishing), press E to re-enter!
+                    if auto_e and (now - last_wheel_ts) >= idle_e_sec and (now - last_e_ts) >= idle_e_sec:
+                        target_hwnd = get_root_window_at(cx, cy)
+                        if "fivem" in get_window_title(target_hwnd).lower():
+                            prev_hwnd = user32.GetForegroundWindow()
+                            was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
+                            if not was_in_fivem:
+                                focus_window(target_hwnd)
+                                time.sleep(0.06)
+                            send_scan_key(SCAN_E, hold=0.08)
+                            if not was_in_fivem and prev_hwnd:
+                                time.sleep(0.05)
+                                focus_window(prev_hwnd)
+                            last_e_ts = time.time()
+                            last_wheel_ts = last_e_ts
+                            self._set_status(
+                                f"🎣 ไม่พบวงตกปลาเกิน {idle_e_sec} วิ -> กด E เข้าตกปลาใหม่ให้แล้ว!",
+                                "#fbbf24",
+                            )
                     self.stop_event.wait(0.05)
                     continue
+
+                last_wheel_ts = now
 
                 if arc is not None:
                     cached_arc = arc
@@ -3396,10 +3480,12 @@ class FarmBotHUD:
                     if prev_needle is not None:
                         dt = now - prev_ts
                         if 0.004 <= dt <= 0.15:
-                            d_ang = ((needle_deg - prev_needle + 180.0) % 360.0) - 180.0
-                            inst_omega = d_ang / dt
-                            if abs(inst_omega) <= 720.0:
-                                omega = 0.65 * inst_omega + 0.35 * omega
+                            # Needle always spins clockwise (positive delta in screen coords)
+                            d_ang = (needle_deg - prev_needle) % 360.0
+                            if 0.0 < d_ang <= 90.0:
+                                inst_omega = d_ang / dt
+                                if inst_omega <= 720.0:
+                                    omega = 0.65 * inst_omega + 0.35 * omega
                     prev_needle = needle_deg
                     prev_ts = now
 
@@ -3411,11 +3497,15 @@ class FarmBotHUD:
                             needle_deg, arc_start, arc_len, margin=margin
                         ):
                             target_hwnd = get_root_window_at(cx, cy)
-                            if "fivem" in get_window_title(target_hwnd).lower():
-                                if "fivem" not in get_foreground_window_title().lower():
-                                    focus_window(target_hwnd)
-                                    time.sleep(0.015)
+                            prev_hwnd = user32.GetForegroundWindow()
+                            was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
+                            if not was_in_fivem and "fivem" in get_window_title(target_hwnd).lower():
+                                focus_window(target_hwnd)
+                                time.sleep(0.015)
                             send_scan_key(SCAN_SPACE, hold=0.045)
+                            if not was_in_fivem and prev_hwnd:
+                                time.sleep(0.025)
+                                focus_window(prev_hwnd)
                             last_press_ts = time.time()
                             self.click_count += 1
                             cached_arc = None
@@ -4774,8 +4864,11 @@ class FarmBotHUD:
             "fish_x": self.fish_overlay.x,
             "fish_y": self.fish_overlay.y,
             "fish_size": self.fish_overlay.size,
+            "fish_rel": list(self.fish_rel) if self.fish_rel is not None else None,
             "fish_lead_ms": int(self.fish_lead_ms_var.get()),
             "fish_sat": int(self.fish_sat_var.get()),
+            "fish_auto_e": bool(self.fish_auto_e_var.get()),
+            "fish_idle_e_sec": int(self.fish_idle_e_sec_var.get()),
             "base_colors": self.base_colors,
         }
         try:
@@ -4866,10 +4959,16 @@ class FarmBotHUD:
                 self.base_colors = [tuple(c) for c in data["base_colors"]]
             if all(k in data for k in ("fish_x", "fish_y", "fish_size")):
                 self.fish_overlay.set_geometry(data["fish_x"], data["fish_y"], data["fish_size"])
+            if data.get("fish_rel") and len(data["fish_rel"]) == 3:
+                self.fish_rel = tuple(float(v) for v in data["fish_rel"])  # type: ignore[assignment]
             if "fish_lead_ms" in data:
                 self.fish_lead_ms_var.set(int(data["fish_lead_ms"]))
             if "fish_sat" in data:
                 self.fish_sat_var.set(int(data["fish_sat"]))
+            if "fish_auto_e" in data:
+                self.fish_auto_e_var.set(bool(data["fish_auto_e"]))
+            if "fish_idle_e_sec" in data:
+                self.fish_idle_e_sec_var.set(int(data["fish_idle_e_sec"]))
             if data.get("mode") in ("farm", "fish"):
                 self._apply_mode(str(data["mode"]))
         except Exception:
