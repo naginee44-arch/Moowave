@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.4.6"
+APP_VERSION = "2.5.0"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -1883,16 +1883,18 @@ def detect_fishing_wheel(
     sat_thresh: int = 125,
     need_target: bool = True,
     debug_out: dict | None = None,
-) -> tuple[bool, float | None, tuple[float, float] | None]:
+    prev_rgb: "np.ndarray | None" = None,
+    prev_needle_hint: float | None = None,
+) -> tuple[bool, float | None, tuple[float, float] | None, "np.ndarray | None"]:
     """
-    Universal color-blind-free detector for circular fishing skill-check wheels.
-    Uses pure RGB distance from the dark interior & median ring color — ZERO HSV
-    saturation blind spots, so it detects EVERY color (white, gray, dark blue, dark red,
-    dark purple, pastel lavender, pink, orange, yellow, green, cyan) for BOTH the
-    spinning needle AND the target zone at maximum FPS!
+    Universal dual-mode detector for circular fishing skill-check wheels:
+    - Static RGB-distance detector for bright/pastel/colored needles & target arcs
+    - Frame-to-frame motion detector (|rgb - prev_rgb| across 0.48R..1.14R) fallback
+      so even ultra-dark charcoal/maroon/black needles (same brightness as the dark
+      wheel interior!) are tracked accurately!
     """
     if not (ImageGrab is not None and np is not None and _FISH_COS is not None):
-        return (False, None, None)
+        return (False, None, None, None)
 
     R = max(24, int(radius))
     pad = int(R * 1.18) + 6
@@ -1903,11 +1905,11 @@ def detect_fishing_wheel(
         shot = ImageGrab.grab(bbox=(x0, y0, x1, y1), all_screens=True)
         rgb = np.array(shot, dtype=np.float32)
     except Exception:
-        return (False, None, None)
+        return (False, None, None, None)
 
     hh, hw = rgb.shape[:2]
     if hh < 20 or hw < 20:
-        return (False, None, None)
+        return (False, None, None, None)
 
     lcx, lcy = pad, pad
 
@@ -1921,7 +1923,7 @@ def detect_fishing_wheel(
     c_min = np.min(center_rgb, axis=2)
     white_px = int(np.count_nonzero((c_max >= 195.0) & ((c_max - c_min) < 42.0)))
     if white_px < 22:
-        return (False, None, None)
+        return (False, None, None, None)
 
     inner_radii = np.linspace(0.46 * R, 0.70 * R, 10)
     bg_samples = [
@@ -1934,13 +1936,12 @@ def detect_fishing_wheel(
     bg_stack = np.vstack(bg_samples)
     dark_ratio = float(np.count_nonzero(np.max(bg_stack, axis=1) < 85.0)) / max(1, len(bg_stack))
     if dark_ratio < 0.42:
-        return (False, None, None)
+        return (False, None, None, None)
     med_in = np.median(bg_stack, axis=0)
 
-    # 2) Universal needle detection on inner shaft (0.46R .. 0.70R) — catches even very dark
-    #    needles (dark navy, dark crimson, dark purple) as well as white/pastel/neon!
+    # 2) Universal needle detection on inner shaft (0.46R .. 0.70R)
     is_digit_zone = np.zeros(360, dtype=bool)
-    is_digit_zone[72:109] = True  # bottom countdown digit '5' (white, low chroma)
+    is_digit_zone[72:109] = True  # bottom countdown digit '5..0' (white, low chroma)
     needle_score = np.zeros(360, dtype=np.int16)
     for r in inner_radii:
         xs = np.clip(np.round(lcx + r * _FISH_COS).astype(int), 0, hw - 1)
@@ -1948,7 +1949,7 @@ def detect_fishing_wheel(
         pix = rgb[ys, xs]
         d = np.sum(np.abs(pix - med_in), axis=1)
         chroma = np.max(pix, axis=1) - np.min(pix, axis=1)
-        is_needle_px = ((d >= 45.0) & (chroma >= 22.0)) | (d >= 72.0)
+        is_needle_px = ((d >= 36.0) & (chroma >= 16.0)) | (d >= 68.0)
         hit = is_needle_px & (~(is_digit_zone & (chroma < 35.0)))
         needle_score += hit.astype(np.int16)
 
@@ -1967,6 +1968,46 @@ def detect_fishing_wheel(
         )
         needle_angle = (best[0] + (best[1] - 1) / 2.0) % 360.0
 
+    # 2b) Frame-diff motion fallback for ultra-dark charcoal/maroon/black needles!
+    #     Even a near-black needle creates a sharp moving shadow across the ring & tip.
+    if needle_angle is None and prev_rgb is not None and prev_rgb.shape == rgb.shape:
+        diff_map = np.sum(np.abs(rgb - prev_rgb), axis=2)
+        motion_score = np.zeros(360, dtype=np.int16)
+        for r in np.linspace(0.50 * R, 1.12 * R, 14):
+            xs = np.clip(np.round(lcx + r * _FISH_COS).astype(int), 0, hw - 1)
+            ys = np.clip(np.round(lcy + r * _FISH_SIN).astype(int), 0, hh - 1)
+            hit_m = diff_map[ys, xs] >= 26.0
+            if r < 0.72 * R:
+                hit_m = hit_m & (~is_digit_zone)
+            motion_score += hit_m.astype(np.int16)
+        m_runs = [
+            (st, ln)
+            for (st, ln) in _find_circular_runs(motion_score >= 4)
+            if 2 <= ln <= 28
+        ]
+        if m_runs:
+            # Prefer the clockwise-leading edge (needle moves clockwise from old -> new)
+            candidates = [((st + (ln - 1) / 2.0) % 360.0, st, ln) for (st, ln) in m_runs]
+            if prev_needle_hint is not None:
+                # Pick candidate strictly clockwise ahead of prev_needle_hint within 1..45 deg
+                cw = [c for c in candidates if 0.5 <= ((c[0] - prev_needle_hint) % 360.0) <= 45.0]
+                if cw:
+                    needle_angle = min(cw, key=lambda c: (c[0] - prev_needle_hint) % 360.0)[0]
+                else:
+                    needle_angle = max(candidates, key=lambda c: c[2])[0]
+            else:
+                # Two peaks (old & new): take the clockwise-ahead one if they are <= 35 deg apart
+                if len(candidates) >= 2:
+                    a0, a1 = candidates[0][0], candidates[1][0]
+                    if 0.0 < ((a1 - a0) % 360.0) <= 35.0:
+                        needle_angle = a1
+                    elif 0.0 < ((a0 - a1) % 360.0) <= 35.0:
+                        needle_angle = a0
+                    else:
+                        needle_angle = max(candidates, key=lambda c: c[2])[0]
+                else:
+                    needle_angle = candidates[0][0]
+
     if debug_out is not None:
         debug_out["shot"] = shot
         debug_out["med_in"] = [int(v) for v in med_in]
@@ -1977,7 +2018,7 @@ def detect_fishing_wheel(
             debug_out["needle_rgb"] = [int(v) for v in rgb[ny, nx]]
 
     if not need_target:
-        return (True, needle_angle, None)
+        return (True, needle_angle, None, rgb)
 
     # 3) Universal target arc detection via pure RGB distance from median ring color!
     #    Covers 0.78R .. 1.04R (right where the user aligns the dashed circle at 1.00R!)
@@ -2031,7 +2072,7 @@ def detect_fishing_wheel(
             mid_deg = int(round((target_arc[0] + target_arc[1] / 2.0) % 360))
             debug_out["arc_rgb"] = [int(v) for v in best_rgb[mid_deg]]
 
-    return (True, needle_angle, target_arc)
+    return (True, needle_angle, target_arc, rgb)
 
 
 # ---------------------------------------------------------------------------
@@ -3606,6 +3647,7 @@ class FarmBotHUD:
         wheel_seen_start = 0.0
         pressed_this_wheel = False
         round_dbg: dict = {}
+        prev_wheel_rgb = None
 
         def _do_hold_e(reason: str):
             nonlocal last_e_ts, last_wheel_ts
@@ -3630,7 +3672,7 @@ class FarmBotHUD:
         # Immediately hold E (1.35s) on bot start to enter fishing mode right away!
         if bool(self.fish_auto_e_var.get()) and not self.stop_event.is_set():
             cx0, cy0, rad0 = self.fish_overlay.get_wheel_circle()
-            vis0, _, _ = detect_fishing_wheel(cx0, cy0, rad0, sat_thresh=int(self.fish_sat_var.get()))
+            vis0, _, _, _ = detect_fishing_wheel(cx0, cy0, rad0, sat_thresh=int(self.fish_sat_var.get()))
             if not vis0:
                 _do_hold_e("🎣 เริ่มบอทตกปลา -> กด E ค้าง (1.35 วิ) เพื่อเหวี่ยงเบ็ด...")
 
@@ -3644,9 +3686,17 @@ class FarmBotHUD:
 
                 # Once target arc is confirmed for 2 frames, skip ring scan for 2x faster needle tracking!
                 need_target = (cached_arc is None) or (cached_arc_hits < 2)
-                visible, needle_deg, arc = detect_fishing_wheel(
-                    cx, cy, radius, sat_thresh=sat_thresh, need_target=need_target, debug_out=round_dbg
+                visible, needle_deg, arc, cur_rgb = detect_fishing_wheel(
+                    cx,
+                    cy,
+                    radius,
+                    sat_thresh=sat_thresh,
+                    need_target=need_target,
+                    debug_out=round_dbg,
+                    prev_rgb=prev_wheel_rgb,
+                    prev_needle_hint=prev_needle,
                 )
+                prev_wheel_rgb = cur_rgb if visible else None
                 now = time.time()
 
                 if not visible:
