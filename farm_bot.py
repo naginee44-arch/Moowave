@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.4.2"
+APP_VERSION = "2.4.3"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -1940,8 +1940,8 @@ def detect_fishing_wheel(
         return (True, needle_angle, None)
 
     # 3) Universal target arc detection via pure RGB distance from median ring color!
-    #    Any color that visibly differs from the rest of the ring stands out sharply.
-    ring_radii = np.linspace(0.76 * R, 0.90 * R, 9)
+    #    Covers 0.78R .. 1.04R (right where the user aligns the dashed circle at 1.00R!)
+    ring_radii = np.linspace(0.78 * R, 1.04 * R, 14)
     best_rgb = np.zeros((360, 3), dtype=np.float32)
     best_d_dark = np.full(360, -1.0, dtype=np.float32)
     for r in ring_radii:
