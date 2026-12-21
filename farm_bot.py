@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.4.3"
+APP_VERSION = "2.4.4"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -1908,7 +1908,8 @@ def detect_fishing_wheel(
         return (False, None, None)
     med_in = np.median(bg_stack, axis=0)
 
-    # 2) Universal needle detection on inner shaft (0.46R .. 0.70R) — ANY color including white/pastel/dark!
+    # 2) Universal needle detection on inner shaft (0.46R .. 0.70R) — catches even very dark
+    #    needles (dark navy, dark crimson, dark purple) as well as white/pastel/neon!
     is_digit_zone = np.zeros(360, dtype=bool)
     is_digit_zone[72:109] = True  # bottom countdown digit '5' (white, low chroma)
     needle_score = np.zeros(360, dtype=np.int16)
@@ -1918,7 +1919,8 @@ def detect_fishing_wheel(
         pix = rgb[ys, xs]
         d = np.sum(np.abs(pix - med_in), axis=1)
         chroma = np.max(pix, axis=1) - np.min(pix, axis=1)
-        hit = (d >= 72.0) & (~(is_digit_zone & (chroma < 35.0)))
+        is_needle_px = ((d >= 45.0) & (chroma >= 22.0)) | (d >= 72.0)
+        hit = is_needle_px & (~(is_digit_zone & (chroma < 35.0)))
         needle_score += hit.astype(np.int16)
 
     needle_runs = [
@@ -1960,8 +1962,10 @@ def detect_fishing_wheel(
         for d in range(-12, 13):
             dist[(na_int + d) % 360] = 0.0
 
-    # Adaptive peak threshold (45% of peak difference, min 75) catches BOTH bright & dark target colors
-    thr = max(75.0, float(dist.max()) * 0.45)
+    # Cap threshold at 120 and use 94th percentile (not max!) so a stray bright pixel outside
+    # the wheel can NEVER hide a very dark target arc (dark navy, dark red, dark purple, dark green).
+    p94 = float(np.percentile(dist, 94))
+    thr = min(120.0, max(52.0, p94 * 0.55))
     t_mask = dist >= thr
 
     bridged = t_mask.copy()
@@ -3552,6 +3556,8 @@ class FarmBotHUD:
         last_press_ts = 0.0
         last_wheel_ts = time.time()
         last_e_ts = 0.0
+        wheel_seen_start = 0.0
+        pressed_this_wheel = False
 
         def _do_hold_e(reason: str):
             nonlocal last_e_ts, last_wheel_ts
@@ -3596,6 +3602,28 @@ class FarmBotHUD:
                 now = time.time()
 
                 if not visible:
+                    # If a wheel stayed up >= 2.0s and vanished WITHOUT us pressing SPACE,
+                    # it timed out / exited fishing -> immediately Hold E (no 18s wait)!
+                    if (
+                        auto_e
+                        and wheel_seen_start > 0.0
+                        and not pressed_this_wheel
+                        and (now - wheel_seen_start) >= 2.0
+                        and (now - last_e_ts) >= 3.0
+                    ):
+                        wheel_seen_start = 0.0
+                        cached_arc = None
+                        cached_arc_hits = 0
+                        prev_needle = None
+                        moved_frames = 0
+                        omega = 150.0
+                        self.stop_event.wait(0.8)
+                        if not self.stop_event.is_set():
+                            _do_hold_e("🎣 พลาดรอบเมื่อกี้ -> กด E ค้างเข้าตกปลาใหม่ทันที!")
+                        continue
+
+                    wheel_seen_start = 0.0
+                    pressed_this_wheel = False
                     cached_arc = None
                     cached_arc_hits = 0
                     prev_needle = None
@@ -3631,6 +3659,9 @@ class FarmBotHUD:
                     continue
 
                 last_wheel_ts = now
+                if wheel_seen_start == 0.0:
+                    wheel_seen_start = now
+                    pressed_this_wheel = False
 
                 if arc is not None:
                     cached_arc = arc
@@ -3674,6 +3705,7 @@ class FarmBotHUD:
                                 time.sleep(0.020)
                                 focus_window(prev_hwnd)
                             last_press_ts = time.time()
+                            pressed_this_wheel = True
                             self.click_count += 1
                             cached_arc = None
                             cached_arc_hits = 0
