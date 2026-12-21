@@ -99,7 +99,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.1.9"
+APP_VERSION = "2.1.10"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 BREED_TO_BEEF = {
@@ -539,12 +539,15 @@ def set_clipboard_text(text: str) -> bool:
 
 
 def paste_text_at(x: int, y: int, text: str):
-    """Click an input box, clear it, and paste Unicode text (works for Thai & English in FiveM NUI)."""
+    """Click an input box, clear it cleanly, and paste Unicode text (works for Thai & English in FiveM NUI)."""
     click_at(x, y, rest_pos=None)
-    time.sleep(0.08)
+    time.sleep(0.10)
     send_vk_combo(VK_CONTROL, VK_A)
-    send_vk_key(VK_BACK)
     time.sleep(0.05)
+    send_vk_key(VK_BACK)
+    time.sleep(0.04)
+    send_vk_key(VK_BACK)
+    time.sleep(0.06)
     if text:
         set_clipboard_text(text)
         time.sleep(0.04)
@@ -3036,6 +3039,8 @@ class FarmBotHUD:
                 return False
             return self.stop_event.wait(sec)
 
+        restore_window(fivem_hwnd)
+        time.sleep(0.15)
         rx, ry, rw, rh = self.hunger_overlay.get_scan_rect()
         before_hunger = read_hunger_arc_percent(rx, ry, rw, rh)
         thresh = int(self.hunger_thresh_var.get())
@@ -3075,6 +3080,11 @@ class FarmBotHUD:
             found_any = True
             self._set_status(f"เจอ '{query}' -> ดับเบิลคลิกกินข้าว (รอหลอดหิวเพิ่ม)...", "#f97316")
             double_click_at(slot1_pos[0], slot1_pos[1], rest_pos=(slot1_pos[0] + 120, slot1_pos[1]))
+            # Immediately clear the Search box while inventory is still open so the food name never stays stuck!
+            time.sleep(0.22)
+            if self._is_inventory_open(fivem_hwnd):
+                paste_text_at(search_pos[0], search_pos[1], "")
+                time.sleep(0.10)
 
             # FiveM eating progress bar takes ~4-5s before hunger updates; poll up to 6.5s and stop immediately once hunger rises!
             deadline = time.time() + 6.5
