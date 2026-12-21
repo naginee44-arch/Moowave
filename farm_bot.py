@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.0"
+APP_VERSION = "2.5.1"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -3640,6 +3640,7 @@ class FarmBotHUD:
         prev_needle: float | None = None
         prev_ts = 0.0
         moved_frames = 0
+        total_cw_travel = 0.0
         omega = 150.0  # clockwise angular velocity (deg/sec)
         last_press_ts = 0.0
         last_wheel_ts = time.time()
@@ -3660,8 +3661,8 @@ class FarmBotHUD:
             self._set_status(reason, "#38bdf8")
             if not was_in_fivem:
                 restore_window(fivem_hwnd)
-                time.sleep(0.28)
-            send_hold_e(hold=1.40)
+                time.sleep(0.40)
+            send_hold_e(hold=1.50)
             if not was_in_fivem and prev_hwnd and prev_hwnd != fivem_hwnd:
                 time.sleep(0.06)
                 focus_window(prev_hwnd)
@@ -3669,12 +3670,13 @@ class FarmBotHUD:
             last_wheel_ts = last_e_ts
             self._set_status("🎣 กด E ค้างเหวี่ยงเบ็ดแล้ว! กำลังรอวงตกปลาขึ้น...", "#4ade80")
 
-        # Immediately hold E (1.35s) on bot start to enter fishing mode right away!
+        # Immediately hold E (1.50s) on bot start to enter fishing mode right away!
         if bool(self.fish_auto_e_var.get()) and not self.stop_event.is_set():
+            time.sleep(0.35)  # let Start button click finish before focusing FiveM
             cx0, cy0, rad0 = self.fish_overlay.get_wheel_circle()
             vis0, _, _, _ = detect_fishing_wheel(cx0, cy0, rad0, sat_thresh=int(self.fish_sat_var.get()))
             if not vis0:
-                _do_hold_e("🎣 เริ่มบอทตกปลา -> กด E ค้าง (1.35 วิ) เพื่อเหวี่ยงเบ็ด...")
+                _do_hold_e("🎣 เริ่มบอทตกปลา -> กด E ค้าง (1.5 วิ) เพื่อเหวี่ยงเบ็ด...")
 
         while not self.stop_event.is_set():
             try:
@@ -3730,11 +3732,12 @@ class FarmBotHUD:
                         cached_arc_hits = 0
                         prev_needle = None
                         moved_frames = 0
+                        total_cw_travel = 0.0
                         omega = 150.0
                         if auto_e and (now - last_e_ts) >= 3.0:
-                            self.stop_event.wait(0.8)
+                            self.stop_event.wait(2.5)
                             if not self.stop_event.is_set():
-                                _do_hold_e("🎣 พลาดรอบเมื่อกี้ (บันทึกสีแล้ว) -> กด E ค้างเข้าตกใหม่ทันที!")
+                                _do_hold_e("🎣 พลาดรอบเมื่อกี้ (รอ 2.5 วิ) -> กด E ค้างเข้าตกใหม่ทันที!")
                         continue
 
                     round_dbg.clear()
@@ -3744,6 +3747,7 @@ class FarmBotHUD:
                     cached_arc_hits = 0
                     prev_needle = None
                     moved_frames = 0
+                    total_cw_travel = 0.0
                     omega = 150.0
 
                     # Auto-Eat check between fishing skill-checks (never interrupts an active 5s wheel!)
@@ -3791,18 +3795,24 @@ class FarmBotHUD:
                     if prev_needle is not None:
                         dt = now - prev_ts
                         if 0.003 <= dt <= 0.15:
-                            # Needle always spins clockwise (positive delta in screen coords)
+                            # Needle always spins clockwise (require >=1.2 deg step to ignore 0.5 deg jitter while paused!)
                             d_ang = (needle_deg - prev_needle) % 360.0
-                            if 0.3 < d_ang <= 90.0:
+                            if 1.2 <= d_ang <= 90.0:
                                 moved_frames += 1
+                                total_cw_travel += d_ang
                                 inst_omega = d_ang / dt
                                 if inst_omega <= 720.0:
                                     omega = 0.70 * inst_omega + 0.30 * omega
                     prev_needle = needle_deg
                     prev_ts = now
 
-                    # Fire SPACE right as predicted needle crosses the leading edge of target arc!
-                    if moved_frames >= 2 and cached_arc is not None and (now - last_press_ts) >= 0.45:
+                    # Fire SPACE only after needle has genuinely rotated >= 6 deg clockwise!
+                    if (
+                        moved_frames >= 2
+                        and total_cw_travel >= 6.0
+                        and cached_arc is not None
+                        and (now - last_press_ts) >= 0.45
+                    ):
                         arc_start, arc_len = cached_arc
                         # Small 2-deg margin + predictive lead_ms -> hits dead-center instead of late!
                         margin = min(2.0, arc_len * 0.10)
@@ -3845,6 +3855,7 @@ class FarmBotHUD:
                             cached_arc_hits = 0
                             prev_needle = None
                             moved_frames = 0
+                            total_cw_travel = 0.0
                             omega = 150.0
                             self.root.after(0, self.fish_overlay.flash_hit)
                             self._set_status(
