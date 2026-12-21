@@ -102,10 +102,12 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.3.3"
+APP_VERSION = "2.3.4"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
+# WAVEVY JOB shallow fishing: Level -> base wait seconds before minigame
+FISH_LEVEL_BASE_SEC = {1: 12, 2: 10, 3: 8, 4: 7, 5: 6}
 BREED_TO_BEEF = {
     "Charolais": "A1",
     "Angus": "A2",
@@ -2146,10 +2148,11 @@ class FarmBotHUD:
         self.timer_min_var = tk.IntVar(value=7)
         self.timer_sec_var = tk.IntVar(value=20)
         self.mode_var = tk.StringVar(value="farm")  # "farm" or "fish"
+        self.fish_level_var = tk.IntVar(value=1)
         self.fish_lead_ms_var = tk.IntVar(value=20)
         self.fish_sat_var = tk.IntVar(value=125)
         self.fish_auto_e_var = tk.BooleanVar(value=True)
-        self.fish_idle_e_sec_var = tk.IntVar(value=25)
+        self.fish_idle_e_sec_var = tk.IntVar(value=18)
         self.next_timer_ts = 0.0
         self.last_ocr_attempt = 0.0
         self.ocr_in_progress = False
@@ -2508,25 +2511,44 @@ class FarmBotHUD:
 
         tk.Label(
             r_fish,
-            text="🎣 โหมดตกปลา (SPACE):",
+            text="🎣 ตกปลา LV:",
             bg="#111827",
             fg="#38bdf8",
             font=("Segoe UI", 9, "bold"),
-        ).pack(side="left", padx=(0, 8))
+        ).pack(side="left")
 
-        tk.Label(r_fish, text="กดล่วงหน้า(ms):", bg="#111827", fg="#e2e8f0", font=("Segoe UI", 9)).pack(side="left")
+        tk.Spinbox(
+            r_fish,
+            from_=1,
+            to=5,
+            increment=1,
+            width=3,
+            textvariable=self.fish_level_var,
+            command=self._on_fish_level_change,
+        ).pack(side="left", padx=(3, 4))
+
+        self.fish_lv_lbl = tk.Label(
+            r_fish,
+            text="(12วิ)",
+            bg="#111827",
+            fg="#94a3b8",
+            font=("Segoe UI", 8),
+        )
+        self.fish_lv_lbl.pack(side="left", padx=(0, 8))
+
+        tk.Label(r_fish, text="ล่วงหน้า(ms):", bg="#111827", fg="#e2e8f0", font=("Segoe UI", 9)).pack(side="left")
         tk.Spinbox(r_fish, from_=0, to=90, increment=5, width=4, textvariable=self.fish_lead_ms_var).pack(
-            side="left", padx=(4, 10)
+            side="left", padx=(3, 8)
         )
 
-        tk.Label(r_fish, text="ความไวสี(S):", bg="#111827", fg="#e2e8f0", font=("Segoe UI", 9)).pack(side="left")
+        tk.Label(r_fish, text="สี(S):", bg="#111827", fg="#e2e8f0", font=("Segoe UI", 9)).pack(side="left")
         tk.Spinbox(r_fish, from_=70, to=200, increment=5, width=4, textvariable=self.fish_sat_var).pack(
-            side="left", padx=(4, 10)
+            side="left", padx=(3, 8)
         )
 
         tk.Checkbutton(
             r_fish,
-            text="กด E ใหม่เมื่อหลุด:",
+            text="กด E ใหม่:",
             variable=self.fish_auto_e_var,
             command=self._save_config,
             bg="#111827",
@@ -2794,6 +2816,19 @@ class FarmBotHUD:
     def _on_hunger_moved(self):
         self._capture_hunger_rel()
         self._save_config()
+
+    def _on_fish_level_change(self):
+        lv = max(1, min(5, int(self.fish_level_var.get())))
+        self.fish_level_var.set(lv)
+        base_sec = FISH_LEVEL_BASE_SEC.get(lv, 12)
+        auto_e_sec = base_sec + 6
+        self.fish_idle_e_sec_var.set(auto_e_sec)
+        self.fish_lv_lbl.config(text=f"({base_sec}วิ)")
+        self._save_config()
+        self._set_status(
+            f"🎣 ตั้งเลเวลตกปลา LV.{lv} (รอปลากิน {base_sec} วิ -> กด E อัตโนมัติหากหลุดเกิน {auto_e_sec} วิ)",
+            "#38bdf8",
+        )
 
     def _on_fish_moved(self):
         self._capture_fish_rel()
@@ -4920,6 +4955,7 @@ class FarmBotHUD:
             "fish_y": self.fish_overlay.y,
             "fish_size": self.fish_overlay.size,
             "fish_rel": list(self.fish_rel) if self.fish_rel is not None else None,
+            "fish_level": int(self.fish_level_var.get()),
             "fish_lead_ms": int(self.fish_lead_ms_var.get()),
             "fish_sat": int(self.fish_sat_var.get()),
             "fish_auto_e": bool(self.fish_auto_e_var.get()),
@@ -5016,6 +5052,10 @@ class FarmBotHUD:
                 self.fish_overlay.set_geometry(data["fish_x"], data["fish_y"], data["fish_size"])
             if data.get("fish_rel") and len(data["fish_rel"]) == 3:
                 self.fish_rel = tuple(float(v) for v in data["fish_rel"])  # type: ignore[assignment]
+            if "fish_level" in data:
+                lv = max(1, min(5, int(data["fish_level"])))
+                self.fish_level_var.set(lv)
+                self.fish_lv_lbl.config(text=f"({FISH_LEVEL_BASE_SEC.get(lv, 12)}วิ)")
             if "fish_lead_ms" in data:
                 self.fish_lead_ms_var.set(int(data["fish_lead_ms"]))
             if "fish_sat" in data:
