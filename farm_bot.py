@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.3.7"
+APP_VERSION = "2.3.8"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -1878,7 +1878,8 @@ def detect_fishing_wheel(
     hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
     lcx, lcy = pad, pad
 
-    # 1) Check dark circular wheel background (between 0.50R and 0.76R)
+    # 1) Check dark circular wheel background (0.50R..0.76R) AND bright white 'SPACE' text at center!
+    #    Requiring white 'SPACE' pixels prevents dark night ocean/sky from faking a visible wheel.
     bg_radii = np.linspace(0.50 * R, 0.76 * R, 5)
     dark_count = 0
     total_bg = 0
@@ -1888,6 +1889,15 @@ def detect_fishing_wheel(
         dark_count += int(np.count_nonzero(hsv[ys, xs, 2] < 85))
         total_bg += len(xs)
     if total_bg == 0 or (dark_count / total_bg) < 0.42:
+        return (False, None, None)
+
+    cx0 = max(0, int(lcx - 0.42 * R))
+    cx1 = min(hw, int(lcx + 0.42 * R))
+    cy0 = max(0, int(lcy - 0.20 * R))
+    cy1 = min(hh, int(lcy + 0.20 * R))
+    center_hsv = hsv[cy0:cy1, cx0:cx1]
+    white_px = int(np.count_nonzero((center_hsv[:, :, 1] < 45) & (center_hsv[:, :, 2] >= 195)))
+    if white_px < 22:
         return (False, None, None)
 
     # 2) Detect spinning needle on inner shaft (0.45R .. 0.72R) — ANY vivid color!
@@ -3529,6 +3539,7 @@ class FarmBotHUD:
         cached_arc_ts = 0.0
         prev_needle: float | None = None
         prev_ts = 0.0
+        moved_frames = 0
         omega = 120.0  # clockwise angular velocity (deg/sec)
         last_press_ts = 0.0
         last_wheel_ts = time.time()
@@ -3575,6 +3586,7 @@ class FarmBotHUD:
                 if not visible:
                     cached_arc = None
                     prev_needle = None
+                    moved_frames = 0
                     omega = 120.0
 
                     # Auto-Eat check between fishing skill-checks (never interrupts an active 5s wheel!)
@@ -3619,14 +3631,16 @@ class FarmBotHUD:
                         if 0.004 <= dt <= 0.15:
                             # Needle always spins clockwise (positive delta in screen coords)
                             d_ang = (needle_deg - prev_needle) % 360.0
-                            if 0.0 < d_ang <= 90.0:
+                            if 0.4 < d_ang <= 90.0:
+                                moved_frames += 1
                                 inst_omega = d_ang / dt
                                 if inst_omega <= 720.0:
                                     omega = 0.65 * inst_omega + 0.35 * omega
                     prev_needle = needle_deg
                     prev_ts = now
 
-                    if cached_arc is not None and (now - last_press_ts) >= 0.36:
+                    # Only fire SPACE once the needle is confirmed actively spinning clockwise!
+                    if moved_frames >= 2 and cached_arc is not None and (now - last_press_ts) >= 0.45:
                         arc_start, arc_len = cached_arc
                         margin = min(4.0, arc_len * 0.15)
                         pred_deg = (needle_deg + omega * (lead_ms / 1000.0)) % 360.0
@@ -3647,7 +3661,8 @@ class FarmBotHUD:
                             self.click_count += 1
                             cached_arc = None
                             prev_needle = None
-                            omega = 0.0
+                            moved_frames = 0
+                            omega = 120.0
                             self.root.after(0, self.fish_overlay.flash_hit)
                             self._set_status(
                                 f"🎣 กด SPACE! (เข็ม {int(needle_deg)}° | แถบ {int(arc_start)}°..{int((arc_start + arc_len) % 360)}°)",
