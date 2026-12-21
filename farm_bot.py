@@ -96,12 +96,13 @@ SCAN_3 = 0x04
 SCAN_E = 0x12
 SCAN_T = 0x14
 SCAN_H = 0x23  # Hardware scan code for 'H' key (works in FiveM / DirectInput)
+SCAN_SPACE = 0x39  # Hardware scan code for Spacebar (fishing skill-check)
 CF_UNICODETEXT = 13
 GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.2.4"
+APP_VERSION = "2.3.0"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 BREED_TO_BEEF = {
@@ -1764,6 +1765,312 @@ class HungerOverlay:
 
 
 # ---------------------------------------------------------------------------
+# Color-Agnostic Circular Fishing Skill-Check Detector (60-100 FPS)
+# ---------------------------------------------------------------------------
+_FISH_ANGLES_RAD = (
+    np.deg2rad(np.arange(360, dtype=np.float32)) if np is not None else None
+)
+_FISH_COS = np.cos(_FISH_ANGLES_RAD) if _FISH_ANGLES_RAD is not None else None
+_FISH_SIN = np.sin(_FISH_ANGLES_RAD) if _FISH_ANGLES_RAD is not None else None
+
+
+def _find_circular_runs(mask: "np.ndarray") -> list[tuple[int, int]]:
+    """
+    Find contiguous True runs on a 360-degree circular boolean mask.
+    Returns list of (start_deg, length_deg) tuples, handling 0/360 wrap-around.
+    """
+    if not bool(np.any(mask)):
+        return []
+    if bool(np.all(mask)):
+        return [(0, 360)]
+    doubled = np.concatenate([mask, mask])
+    runs: list[tuple[int, int]] = []
+    # Find first False so we start cleanly outside any wrapped run
+    first_false = int(np.argmin(mask))
+    i = first_false
+    end = first_false + 360
+    while i < end:
+        if doubled[i]:
+            j = i
+            while j < end and doubled[j]:
+                j += 1
+            runs.append((i % 360, j - i))
+            i = j
+        else:
+            i += 1
+    return runs
+
+
+def _angle_in_arc(angle: float, start: float, length: float, margin: float = 0.0) -> bool:
+    """Return True if angle (0..360) lies inside circular arc [start+margin, start+length-margin]."""
+    eff_len = length - 2.0 * margin
+    if eff_len <= 0:
+        eff_len = length
+        margin = 0.0
+    offset = (angle - (start + margin)) % 360.0
+    return offset <= eff_len
+
+
+def detect_fishing_wheel(
+    cx: int,
+    cy: int,
+    radius: int,
+    sat_thresh: int = 125,
+) -> tuple[bool, float | None, tuple[float, float] | None]:
+    """
+    Color-agnostic detector for circular fishing skill-check wheels.
+    Works for ANY needle color (green, red, yellow, cyan, purple, ...)
+    and ANY target zone color/position around the ring.
+
+    Returns (wheel_visible, needle_angle_deg, target_arc=(start_deg, span_deg)).
+    """
+    if not (HAS_CV2 and ImageGrab is not None and np is not None and _FISH_COS is not None):
+        return (False, None, None)
+
+    R = max(24, int(radius))
+    pad = int(R * 1.18) + 6
+    x0, y0 = int(cx - pad), int(cy - pad)
+    x1, y1 = int(cx + pad), int(cy + pad)
+
+    try:
+        shot = ImageGrab.grab(bbox=(x0, y0, x1, y1), all_screens=True)
+        rgb = np.array(shot)
+    except Exception:
+        return (False, None, None)
+
+    hh, hw = rgb.shape[:2]
+    if hh < 20 or hw < 20:
+        return (False, None, None)
+
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    lcx, lcy = pad, pad
+
+    # 1) Check dark circular wheel background (between 0.50R and 0.76R)
+    bg_radii = np.linspace(0.50 * R, 0.76 * R, 5)
+    dark_count = 0
+    total_bg = 0
+    for r in bg_radii:
+        xs = np.clip(np.round(lcx + r * _FISH_COS[::4]).astype(int), 0, hw - 1)
+        ys = np.clip(np.round(lcy + r * _FISH_SIN[::4]).astype(int), 0, hh - 1)
+        dark_count += int(np.count_nonzero(hsv[ys, xs, 2] < 85))
+        total_bg += len(xs)
+    if total_bg == 0 or (dark_count / total_bg) < 0.42:
+        return (False, None, None)
+
+    # 2) Detect spinning needle on inner shaft (0.45R .. 0.72R) — ANY vivid color!
+    inner_radii = np.linspace(0.45 * R, 0.72 * R, 10)
+    needle_score = np.zeros(360, dtype=np.int16)
+    s_need = max(70, int(sat_thresh) - 5)
+    for r in inner_radii:
+        xs = np.clip(np.round(lcx + r * _FISH_COS).astype(int), 0, hw - 1)
+        ys = np.clip(np.round(lcy + r * _FISH_SIN).astype(int), 0, hh - 1)
+        needle_score += ((hsv[ys, xs, 1] >= s_need) & (hsv[ys, xs, 2] >= 95)).astype(np.int16)
+
+    needle_runs = [
+        (st, ln)
+        for (st, ln) in _find_circular_runs(needle_score >= 4)
+        if 2 <= ln <= 22
+    ]
+    needle_angle: float | None = None
+    if needle_runs:
+        # Pick run with highest peak score
+        best = max(
+            needle_runs,
+            key=lambda run: int(
+                max(needle_score[(run[0] + k) % 360] for k in range(run[1]))
+            ),
+        )
+        needle_angle = (best[0] + (best[1] - 1) / 2.0) % 360.0
+
+    # 3) Detect target zone arc on outer ring track (0.83R .. 1.05R) — ANY vivid color!
+    ring_radii = np.linspace(0.83 * R, 1.05 * R, 9)
+    target_score = np.zeros(360, dtype=np.int16)
+    s_targ = max(85, int(sat_thresh) + 5)
+    for r in ring_radii:
+        xs = np.clip(np.round(lcx + r * _FISH_COS).astype(int), 0, hw - 1)
+        ys = np.clip(np.round(lcy + r * _FISH_SIN).astype(int), 0, hh - 1)
+        target_score += ((hsv[ys, xs, 1] >= s_targ) & (hsv[ys, xs, 2] >= 100)).astype(np.int16)
+
+    t_mask = target_score >= 4
+    if needle_angle is not None:
+        na_int = int(round(needle_angle))
+        for d in range(-10, 11):
+            t_mask[(na_int + d) % 360] = False
+
+    # Bridge tiny 1-2 deg gaps caused by anti-aliasing
+    bridged = t_mask.copy()
+    for a in range(360):
+        if not bridged[a] and t_mask[(a - 1) % 360] and t_mask[(a + 1) % 360]:
+            bridged[a] = True
+
+    target_runs = [
+        (st, ln)
+        for (st, ln) in _find_circular_runs(bridged)
+        if 12 <= ln <= 115
+    ]
+    target_arc: tuple[float, float] | None = None
+    if target_runs:
+        best_t = max(target_runs, key=lambda run: run[1])
+        target_arc = (float(best_t[0]), float(best_t[1]))
+
+    return (True, needle_angle, target_arc)
+
+
+# ---------------------------------------------------------------------------
+# Transparent Fishing Circle Overlay (กรอบวงกลมแปะทับวงตกปลา)
+# ---------------------------------------------------------------------------
+class FishingOverlay:
+    HEADER_H = 24
+
+    def __init__(self, master: tk.Tk, on_geometry_changed):
+        self.master = master
+        self.on_geometry_changed = on_geometry_changed
+
+        self.win = tk.Toplevel(master)
+        self.win.overrideredirect(True)
+        self.win.attributes("-topmost", True)
+        self.win.configure(bg=TRANSPARENT_KEY)
+        self.win.wm_attributes("-transparentcolor", TRANSPARENT_KEY)
+
+        self.x = 760
+        self.y = 440
+        self.size = 170  # diameter + margin
+        self.locked = False
+        self.visible = False
+        self.ring_color = "#38bdf8"
+        self.status_tag = "ตกปลา"
+
+        self._drag_mode: str | None = None
+        self._drag_start_x = 0
+        self._drag_start_y = 0
+        self._orig = (self.x, self.y, self.size)
+
+        self.canvas = tk.Canvas(self.win, bg=TRANSPARENT_KEY, highlightthickness=0, bd=0)
+        self.canvas.pack(fill="both", expand=True)
+        self.canvas.bind("<ButtonPress-1>", self._on_press)
+        self.canvas.bind("<B1-Motion>", self._on_drag)
+        self.canvas.bind("<ButtonRelease-1>", self._on_release)
+
+        self._apply_geometry()
+        self.redraw()
+        self.win.withdraw()
+
+    def _apply_geometry(self):
+        h = self.HEADER_H + self.size
+        self.win.geometry(f"{int(self.size)}x{int(h)}+{int(self.x)}+{int(self.y)}")
+
+    def set_geometry(self, x: int, y: int, size: int):
+        self.x = int(x)
+        self.y = int(y)
+        self.size = max(110, min(420, int(size)))
+        self._apply_geometry()
+        self.redraw()
+
+    def set_visible(self, visible: bool):
+        self.visible = bool(visible)
+        if self.visible:
+            self.win.deiconify()
+            self.win.attributes("-topmost", True)
+            self.redraw()
+            set_click_through(self.win, self.locked)
+        else:
+            self.win.withdraw()
+
+    def set_locked(self, locked: bool):
+        self.locked = bool(locked)
+        self.redraw()
+        if self.visible:
+            set_click_through(self.win, self.locked)
+
+    def flash_hit(self):
+        self.ring_color = "#22c55e"
+        self.status_tag = "SPACE!"
+        self.redraw()
+        self.win.after(260, self._reset_ring_color)
+
+    def _reset_ring_color(self):
+        self.ring_color = "#38bdf8"
+        self.status_tag = "เฝ้าดู..."
+        self.redraw()
+
+    def get_wheel_circle(self) -> tuple[int, int, int]:
+        """Return (center_x, center_y, ring_radius) in absolute screen coords."""
+        cx = self.x + self.size // 2
+        cy = self.y + self.HEADER_H + self.size // 2
+        # Ring sits slightly inside the square box (radius ~0.40 * size)
+        radius = int(round(self.size * 0.40))
+        return (int(cx), int(cy), max(24, radius))
+
+    def redraw(self):
+        c = self.canvas
+        c.delete("all")
+        w = self.size
+        h = self.HEADER_H + self.size
+        cy = self.HEADER_H + w // 2
+        cx = w // 2
+        r = int(round(w * 0.40))
+        col = self.ring_color if self.locked else "#38bdf8"
+
+        if not self.locked:
+            c.create_rectangle(2, 2, w - 2, self.HEADER_H - 2, fill="#0f172a", outline="#38bdf8", width=1)
+            c.create_text(
+                w // 2, self.HEADER_H // 2,
+                text="🎣 ลากวางตรงวงตกปลา",
+                fill="#e0f2fe",
+                font=("Segoe UI", 8, "bold"),
+            )
+            # Outer square guide + bottom-right resize grip
+            c.create_rectangle(2, self.HEADER_H, w - 2, h - 2, outline="#1e293b", width=1, dash=(3, 3))
+            c.create_polygon(w - 2, h - 2, w - 18, h - 2, w - 2, h - 18, fill="#38bdf8", outline="#0f172a")
+            # Tiny center crosshair for easy alignment
+            c.create_line(cx - 7, cy, cx + 7, cy, fill="#38bdf8", width=1)
+            c.create_line(cx, cy - 7, cx, cy + 7, fill="#38bdf8", width=1)
+
+        # Target ring circle (align this circle onto the fishing wheel's colored track!)
+        c.create_oval(
+            cx - r, cy - r, cx + r, cy + r,
+            outline=col,
+            width=2 if self.locked else 3,
+            dash=(6, 4) if not self.locked else (),
+        )
+        if self.locked:
+            c.create_rectangle(cx - 32, self.HEADER_H - 12, cx + 32, self.HEADER_H + 4, fill="#0f172a", outline=col)
+            c.create_text(cx, self.HEADER_H - 4, text=self.status_tag, fill=col, font=("Segoe UI", 7, "bold"))
+
+    def _on_press(self, event):
+        if self.locked:
+            return
+        self._drag_start_x = event.x_root
+        self._drag_start_y = event.y_root
+        self._orig = (self.x, self.y, self.size)
+        h = self.HEADER_H + self.size
+        if event.x >= self.size - 24 and event.y >= h - 24:
+            self._drag_mode = "resize"
+        else:
+            self._drag_mode = "move"
+
+    def _on_drag(self, event):
+        if self.locked or not self._drag_mode:
+            return
+        dx = event.x_root - self._drag_start_x
+        dy = event.y_root - self._drag_start_y
+        ox, oy, osz = self._orig
+        if self._drag_mode == "move":
+            self.x = ox + dx
+            self.y = oy + dy
+        elif self._drag_mode == "resize":
+            delta = max(dx, dy) if abs(dx) >= abs(dy) else dy
+            self.size = max(110, min(420, osz + delta))
+        self._apply_geometry()
+        self.redraw()
+
+    def _on_release(self, _event):
+        if self._drag_mode:
+            self._drag_mode = None
+            self.on_geometry_changed()
+
+
+# ---------------------------------------------------------------------------
 # Floating Control HUD (แถบควบคุมหลัก สวยๆ ลอยบนจอ)
 # ---------------------------------------------------------------------------
 class FarmBotHUD:
@@ -1821,6 +2128,9 @@ class FarmBotHUD:
         self.timer_mode_var = tk.BooleanVar(value=False)
         self.timer_min_var = tk.IntVar(value=7)
         self.timer_sec_var = tk.IntVar(value=20)
+        self.mode_var = tk.StringVar(value="farm")  # "farm" or "fish"
+        self.fish_lead_ms_var = tk.IntVar(value=20)
+        self.fish_sat_var = tk.IntVar(value=125)
         self.next_timer_ts = 0.0
         self.last_ocr_attempt = 0.0
         self.ocr_in_progress = False
@@ -1862,6 +2172,7 @@ class FarmBotHUD:
         self._build_hud()
         self.overlay = TargetOverlay(self.root, self._on_overlay_moved)
         self.hunger_overlay = HungerOverlay(self.root, self._on_hunger_moved)
+        self.fish_overlay = FishingOverlay(self.root, self._on_fish_moved)
         self.root.bind("<Map>", self._on_root_map)
 
         self._load_config()
@@ -1905,6 +2216,23 @@ class FarmBotHUD:
             w.bind("<ButtonPress-1>", self._hud_press)
             w.bind("<B1-Motion>", self._hud_drag)
             w.bind("<ButtonRelease-1>", lambda _e: self._save_config())
+
+        # Mode switcher (Farm / Fishing)
+        self.mode_btn = tk.Button(
+            bar,
+            text="🐄 ฟาร์ม",
+            font=("Segoe UI", 9, "bold"),
+            bg="#0f172a",
+            fg="#38bdf8",
+            activebackground="#1e293b",
+            activeforeground="white",
+            relief="flat",
+            padx=8,
+            pady=3,
+            cursor="hand2",
+            command=self.toggle_mode,
+        )
+        self.mode_btn.pack(side="left", padx=(0, 6))
 
         # Buttons
         self.lock_btn = tk.Button(
@@ -2155,6 +2483,27 @@ class FarmBotHUD:
             font=("Segoe UI", 9, "bold"),
         ).pack(side="left")
 
+        r_fish = tk.Frame(self.drawer, bg="#111827")
+        r_fish.pack(fill="x", pady=(0, 6))
+
+        tk.Label(
+            r_fish,
+            text="🎣 โหมดตกปลา (SPACE):",
+            bg="#111827",
+            fg="#38bdf8",
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="left", padx=(0, 8))
+
+        tk.Label(r_fish, text="กดล่วงหน้า(ms):", bg="#111827", fg="#e2e8f0", font=("Segoe UI", 9)).pack(side="left")
+        tk.Spinbox(r_fish, from_=0, to=90, increment=5, width=4, textvariable=self.fish_lead_ms_var).pack(
+            side="left", padx=(4, 10)
+        )
+
+        tk.Label(r_fish, text="ความไวสี(S):", bg="#111827", fg="#e2e8f0", font=("Segoe UI", 9)).pack(side="left")
+        tk.Spinbox(r_fish, from_=70, to=200, increment=5, width=4, textvariable=self.fish_sat_var).pack(
+            side="left", padx=(4, 0)
+        )
+
         r2c = tk.Frame(self.drawer, bg="#111827")
         r2c.pack(fill="x", pady=(0, 6))
 
@@ -2373,10 +2722,56 @@ class FarmBotHUD:
         self._capture_hunger_rel()
         self._save_config()
 
+    def _on_fish_moved(self):
+        self._save_config()
+        self._set_status("อัปเดตตำแหน่งวงตกปลาแล้ว — กด ▶ เริ่มบอท ได้เลย", "#38bdf8")
+
+    def toggle_mode(self):
+        if self.running:
+            self.stop_bot()
+        new_mode = "fish" if self.mode_var.get() == "farm" else "farm"
+        self._apply_mode(new_mode)
+        self._save_config()
+
+    def _apply_mode(self, mode: str):
+        self.mode_var.set(mode)
+        if mode == "fish":
+            self.mode_btn.config(text="🎣 ตกปลา", bg="#0c4a6e", fg="#7dd3fc")
+            self.overlay.win.withdraw()
+            self.hunger_overlay.set_visible(False)
+            self.fish_overlay.set_visible(True)
+            self.fish_overlay.set_locked(False)
+            self.lock_btn.config(text="🔓 จัดวางกรอบ", bg="#1e293b", fg="#e2e8f0")
+            self._set_status("โหมดตกปลา — ลากวงกลมสีฟ้าให้ตรงวงตกปลา แล้วกด ▶ เริ่มบอท (จับทุกสี!)", "#38bdf8")
+        else:
+            self.mode_btn.config(text="🐄 ฟาร์ม", bg="#0f172a", fg="#38bdf8")
+            self.fish_overlay.set_visible(False)
+            self.overlay.win.deiconify()
+            self.overlay.win.attributes("-topmost", True)
+            self.hunger_overlay.set_visible(bool(self.auto_eat_var.get()))
+            self._set_status("โหมดฟาร์ม — ลากกรอบสีฟ้าไปแปะทับปุ่ม 'กำลังโต' แล้วกด ▶ เริ่มบอท", "#94a3b8")
+
     # -----------------------------------------------------------------------
     # Lock / Calibration / Test
     # -----------------------------------------------------------------------
     def toggle_lock(self):
+        if self.mode_var.get() == "fish":
+            if self.running:
+                self.stop_bot()
+                self.fish_overlay.set_locked(False)
+                self.lock_btn.config(text="🔓 จัดวางกรอบ", bg="#1e293b", fg="#e2e8f0")
+                self._set_status("ปลดล็อกวงตกปลาแล้ว — ลากจัดตำแหน่งได้เลย", "#38bdf8")
+                return
+            new_lock = not self.fish_overlay.locked
+            self.fish_overlay.set_locked(new_lock)
+            if new_lock:
+                self.lock_btn.config(text="🔒 ล็อกแล้ว", bg="#0f172a", fg="#38bdf8")
+                self._set_status("ล็อกวงตกปลาแล้ว (คลิกทะลุไปเกมได้ปกติ)", "#38bdf8")
+            else:
+                self.lock_btn.config(text="🔓 จัดวางกรอบ", bg="#1e293b", fg="#e2e8f0")
+                self._set_status("โหมดจัดวาง — ลากวงกลมสีฟ้าให้ตรงวงตกปลา", "#94a3b8")
+            return
+
         if self.running:
             self.stop_bot()
             self.overlay.set_locked(False)
@@ -2902,6 +3297,22 @@ class FarmBotHUD:
         self.root.after(0, _apply)
 
     def start_bot(self):
+        if self.mode_var.get() == "fish":
+            self.fish_overlay.set_visible(True)
+            self.fish_overlay.set_locked(True)
+            self.lock_btn.config(text="🔓 แก้ตำแหน่ง", bg="#1e293b", fg="#fbbf24")
+            self.root.update()
+            time.sleep(0.05)
+            self._save_config()
+            self.running = True
+            self.stop_event.clear()
+            self.start_btn.config(text="⏹ หยุดบอท", bg="#dc2626", activebackground="#b91c1c")
+            self.dot_label.config(fg="#22c55e")
+            self._set_status("🎣 โหมดตกปลาทำงานอยู่ — รอวงตกปลาขึ้นแล้วจะกด SPACE ให้ทันที!", "#4ade80")
+            self.worker_thread = threading.Thread(target=self._fishing_loop, daemon=True)
+            self.worker_thread.start()
+            return
+
         self.overlay.set_locked(True)
         self.hunger_overlay.set_locked(True)
         self.lock_btn.config(text="🔓 แก้ตำแหน่ง", bg="#1e293b", fg="#fbbf24")
@@ -2949,6 +3360,80 @@ class FarmBotHUD:
         self.dot_label.config(fg="#64748b")
         self._update_timer_badge("")
         self._set_status("หยุดทำงานแล้ว (กด '🔓 แก้ตำแหน่ง' เพื่อขยับกรอบ)", "#94a3b8")
+
+    def _fishing_loop(self):
+        """High-speed (~60-100 FPS) color-agnostic circular fishing skill-check loop."""
+        cached_arc: tuple[float, float] | None = None
+        cached_arc_ts = 0.0
+        prev_needle: float | None = None
+        prev_ts = 0.0
+        omega = 0.0  # angular velocity (deg/sec)
+        last_press_ts = 0.0
+
+        while not self.stop_event.is_set():
+            try:
+                cx, cy, radius = self.fish_overlay.get_wheel_circle()
+                sat_thresh = int(self.fish_sat_var.get())
+                lead_ms = int(self.fish_lead_ms_var.get())
+
+                visible, needle_deg, arc = detect_fishing_wheel(cx, cy, radius, sat_thresh=sat_thresh)
+                now = time.time()
+
+                if not visible:
+                    cached_arc = None
+                    prev_needle = None
+                    omega = 0.0
+                    self.stop_event.wait(0.05)
+                    continue
+
+                if arc is not None:
+                    cached_arc = arc
+                    cached_arc_ts = now
+                elif cached_arc is not None and (now - cached_arc_ts) > 1.2:
+                    cached_arc = None
+
+                if needle_deg is not None:
+                    if prev_needle is not None:
+                        dt = now - prev_ts
+                        if 0.004 <= dt <= 0.15:
+                            d_ang = ((needle_deg - prev_needle + 180.0) % 360.0) - 180.0
+                            inst_omega = d_ang / dt
+                            if abs(inst_omega) <= 720.0:
+                                omega = 0.65 * inst_omega + 0.35 * omega
+                    prev_needle = needle_deg
+                    prev_ts = now
+
+                    if cached_arc is not None and (now - last_press_ts) >= 0.36:
+                        arc_start, arc_len = cached_arc
+                        margin = min(4.0, arc_len * 0.15)
+                        pred_deg = (needle_deg + omega * (lead_ms / 1000.0)) % 360.0
+                        if _angle_in_arc(pred_deg, arc_start, arc_len, margin=margin) or _angle_in_arc(
+                            needle_deg, arc_start, arc_len, margin=margin
+                        ):
+                            target_hwnd = get_root_window_at(cx, cy)
+                            if "fivem" in get_window_title(target_hwnd).lower():
+                                if "fivem" not in get_foreground_window_title().lower():
+                                    focus_window(target_hwnd)
+                                    time.sleep(0.015)
+                            send_scan_key(SCAN_SPACE, hold=0.045)
+                            last_press_ts = time.time()
+                            self.click_count += 1
+                            cached_arc = None
+                            prev_needle = None
+                            omega = 0.0
+                            self.root.after(0, self.fish_overlay.flash_hit)
+                            self._set_status(
+                                f"🎣 กด SPACE! (เข็ม {int(needle_deg)}° | แถบ {int(arc_start)}°..{int((arc_start + arc_len) % 360)}°)",
+                                "#22c55e",
+                            )
+                            self.stop_event.wait(0.28)
+                            continue
+
+                # ~80-100 FPS polling while wheel is active
+                time.sleep(0.008)
+            except Exception as exc:
+                self._set_status(f"Fishing error: {exc}", "#f87171")
+                self.stop_event.wait(0.2)
 
     # -----------------------------------------------------------------------
     # Smart Inventory: Auto-Eat (T) & Cow Manager (A1 Beef / Breeds / Buy)
@@ -4285,6 +4770,12 @@ class FarmBotHUD:
             "timer_mode": bool(self.timer_mode_var.get()),
             "timer_min": int(self.timer_min_var.get()),
             "timer_sec": int(self.timer_sec_var.get()),
+            "mode": str(self.mode_var.get()),
+            "fish_x": self.fish_overlay.x,
+            "fish_y": self.fish_overlay.y,
+            "fish_size": self.fish_overlay.size,
+            "fish_lead_ms": int(self.fish_lead_ms_var.get()),
+            "fish_sat": int(self.fish_sat_var.get()),
             "base_colors": self.base_colors,
         }
         try:
@@ -4373,6 +4864,14 @@ class FarmBotHUD:
             self.timer_mode_var.set(False)
             if "base_colors" in data:
                 self.base_colors = [tuple(c) for c in data["base_colors"]]
+            if all(k in data for k in ("fish_x", "fish_y", "fish_size")):
+                self.fish_overlay.set_geometry(data["fish_x"], data["fish_y"], data["fish_size"])
+            if "fish_lead_ms" in data:
+                self.fish_lead_ms_var.set(int(data["fish_lead_ms"]))
+            if "fish_sat" in data:
+                self.fish_sat_var.set(int(data["fish_sat"]))
+            if data.get("mode") in ("farm", "fish"):
+                self._apply_mode(str(data["mode"]))
         except Exception:
             pass
 
