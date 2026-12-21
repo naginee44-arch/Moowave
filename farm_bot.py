@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.2"
+APP_VERSION = "2.5.3"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -1913,7 +1913,8 @@ def detect_fishing_wheel(
 
     lcx, lcy = pad, pad
 
-    # 1) Fast center white 'SPACE' text check + dark interior check (pure NumPy, no HSV conversion!)
+    # 1) Strict wheel-visibility check (prevents daytime snowy dock from faking a wheel!):
+    #    Real wheel: 25..360 white 'SPACE' pixels, >=72% dark interior, median interior <=68.
     cx0 = max(0, int(lcx - 0.42 * R))
     cx1 = min(hw, int(lcx + 0.42 * R))
     cy0 = max(0, int(lcy - 0.20 * R))
@@ -1922,7 +1923,7 @@ def detect_fishing_wheel(
     c_max = np.max(center_rgb, axis=2)
     c_min = np.min(center_rgb, axis=2)
     white_px = int(np.count_nonzero((c_max >= 195.0) & ((c_max - c_min) < 42.0)))
-    if white_px < 22:
+    if white_px < 25 or white_px > 380:
         return (False, None, None, None)
 
     inner_radii = np.linspace(0.46 * R, 0.70 * R, 10)
@@ -1935,9 +1936,11 @@ def detect_fishing_wheel(
     ]
     bg_stack = np.vstack(bg_samples)
     dark_ratio = float(np.count_nonzero(np.max(bg_stack, axis=1) < 85.0)) / max(1, len(bg_stack))
-    if dark_ratio < 0.42:
+    if dark_ratio < 0.72:
         return (False, None, None, None)
     med_in = np.median(bg_stack, axis=0)
+    if float(np.max(med_in)) > 68.0:
+        return (False, None, None, None)
 
     # 2) Universal needle detection on 0.62R .. 0.80R (COMPLETELY outside 'SPACE' and
     #    completely below the '5..0' countdown digit so 5->4->3 never fakes needle=90 deg!)
@@ -3814,8 +3817,8 @@ class FarmBotHUD:
                         and (now - last_press_ts) >= 0.45
                     ):
                         arc_start, arc_len = cached_arc
-                        # Small 2-deg margin + predictive lead_ms -> hits dead-center instead of late!
-                        margin = min(2.0, arc_len * 0.10)
+                        # 8-deg safety margin inside leading edge -> never fires before needle enters bar!
+                        margin = min(8.0, arc_len * 0.22)
                         pred_deg = (needle_deg + omega * (lead_ms / 1000.0)) % 360.0
                         if _angle_in_arc(pred_deg, arc_start, arc_len, margin=margin) or _angle_in_arc(
                             needle_deg, arc_start, arc_len, margin=margin
