@@ -102,7 +102,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.3.1"
+APP_VERSION = "2.3.2"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -2796,12 +2796,13 @@ class FarmBotHUD:
         if mode == "fish":
             self.mode_btn.config(text="🎣 ตกปลา", bg="#0c4a6e", fg="#7dd3fc")
             self.overlay.win.withdraw()
-            self.hunger_overlay.set_visible(False)
+            self.hunger_overlay.set_visible(bool(self.auto_eat_var.get()))
             self._snap_fish_to_fivem()
             self.fish_overlay.set_visible(True)
             self.fish_overlay.set_locked(False)
+            self.hunger_overlay.set_locked(False)
             self.lock_btn.config(text="🔓 จัดวางกรอบ", bg="#1e293b", fg="#e2e8f0")
-            self._set_status("โหมดตกปลา — วงกลมผูกตามกรอบ FiveM อัตโนมัติ (ลากปรับละเอียดได้ แล้วกด ▶ เริ่มบอท)", "#38bdf8")
+            self._set_status("โหมดตกปลา — วงกลมผูกตามกรอบ FiveM อัตโนมัติ (รองรับกินข้าวเองด้วย!)", "#38bdf8")
         else:
             self.mode_btn.config(text="🐄 ฟาร์ม", bg="#0f172a", fg="#38bdf8")
             self.fish_overlay.set_visible(False)
@@ -2818,11 +2819,13 @@ class FarmBotHUD:
             if self.running:
                 self.stop_bot()
                 self.fish_overlay.set_locked(False)
+                self.hunger_overlay.set_locked(False)
                 self.lock_btn.config(text="🔓 จัดวางกรอบ", bg="#1e293b", fg="#e2e8f0")
                 self._set_status("ปลดล็อกวงตกปลาแล้ว — ลากจัดตำแหน่งได้เลย", "#38bdf8")
                 return
             new_lock = not self.fish_overlay.locked
             self.fish_overlay.set_locked(new_lock)
+            self.hunger_overlay.set_locked(new_lock)
             if new_lock:
                 self.lock_btn.config(text="🔒 ล็อกแล้ว", bg="#0f172a", fg="#38bdf8")
                 self._set_status("ล็อกวงตกปลาแล้ว (คลิกทะลุไปเกมได้ปกติ)", "#38bdf8")
@@ -3359,6 +3362,8 @@ class FarmBotHUD:
         if self.mode_var.get() == "fish":
             self.fish_overlay.set_visible(True)
             self.fish_overlay.set_locked(True)
+            self.hunger_overlay.set_visible(bool(self.auto_eat_var.get()))
+            self.hunger_overlay.set_locked(True)
             self.lock_btn.config(text="🔓 แก้ตำแหน่ง", bg="#1e293b", fg="#fbbf24")
             self.root.update()
             time.sleep(0.05)
@@ -3446,6 +3451,38 @@ class FarmBotHUD:
                     cached_arc = None
                     prev_needle = None
                     omega = 120.0
+
+                    # Auto-Eat check between fishing skill-checks (never interrupts an active 5s wheel!)
+                    if self.auto_eat_var.get() and (now - self.last_hunger_check_ts) >= 8.0:
+                        self.last_hunger_check_ts = now
+                        rx, ry, rw, rh = self.hunger_overlay.get_scan_rect()
+                        h_pct = read_hunger_arc_percent(rx, ry, rw, rh)
+                        if h_pct is not None:
+                            self.root.after(0, lambda v=h_pct: self.hunger_overlay.set_value(v))
+                            thresh = int(self.hunger_thresh_var.get())
+                            if h_pct <= thresh and (now - self.last_eat_ts) >= 45.0:
+                                target_hwnd = get_root_window_at(cx, cy)
+                                if "fivem" in get_window_title(target_hwnd).lower():
+                                    self._set_status(
+                                        f"🎣 หิว {h_pct}% (≤{thresh}%) -> เปิดกระเป๋ากินข้าวก่อนตกปลาต่อ...",
+                                        "#f97316",
+                                    )
+                                    self._auto_eat_food(target_hwnd, [], 30, reopen_farm=False)
+                                    if auto_e and not self.stop_event.is_set():
+                                        time.sleep(0.55)
+                                        prev_hwnd = user32.GetForegroundWindow()
+                                        was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
+                                        if not was_in_fivem:
+                                            focus_window(target_hwnd)
+                                            time.sleep(0.06)
+                                        send_scan_key(SCAN_E, hold=0.08)
+                                        if not was_in_fivem and prev_hwnd:
+                                            time.sleep(0.05)
+                                            focus_window(prev_hwnd)
+                                        last_e_ts = time.time()
+                                    last_wheel_ts = time.time()
+                                    continue
+
                     # If no wheel appeared for idle_e_sec (e.g. missed SPACE and exited fishing), press E to re-enter!
                     if auto_e and (now - last_wheel_ts) >= idle_e_sec and (now - last_e_ts) >= idle_e_sec:
                         target_hwnd = get_root_window_at(cx, cy)
@@ -3621,6 +3658,8 @@ class FarmBotHUD:
         Close WAVEVY FARM UI by clicking its '×' button (calibrated '×' first, then OpenCV
         template match, then proportional fallback). Never presses ESC (never opens GTA Map).
         """
+        if not centers:
+            return
         is_shrunk, parsed_farm = self._detect_farm_panel_state()
         samples_now = [sample_button_color(x, y) for (x, y) in centers]
         if parsed_farm is None and is_farm_menu_closed(centers, samples_now, box_h):
