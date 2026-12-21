@@ -102,7 +102,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.3.4"
+APP_VERSION = "2.3.5"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -3486,6 +3486,27 @@ class FarmBotHUD:
         last_press_ts = 0.0
         last_wheel_ts = time.time()
         last_e_ts = 0.0
+
+        # Immediately hold E (1.25s) on bot start to enter fishing mode right away!
+        if bool(self.fish_auto_e_var.get()) and not self.stop_event.is_set():
+            cx0, cy0, rad0 = self.fish_overlay.get_wheel_circle()
+            vis0, _, _ = detect_fishing_wheel(cx0, cy0, rad0, sat_thresh=int(self.fish_sat_var.get()))
+            if not vis0:
+                target_hwnd0 = get_root_window_at(cx0, cy0)
+                if "fivem" in get_window_title(target_hwnd0).lower():
+                    prev_hwnd0 = user32.GetForegroundWindow()
+                    was_in_fivem0 = "fivem" in get_window_title(prev_hwnd0).lower()
+                    self._set_status("🎣 เริ่มบอทตกปลา -> กด E ค้างเพื่อเหวี่ยงเบ็ด...", "#38bdf8")
+                    if not was_in_fivem0:
+                        focus_window(target_hwnd0)
+                        time.sleep(0.06)
+                    send_scan_key(SCAN_E, hold=1.25)
+                    if not was_in_fivem0 and prev_hwnd0:
+                        time.sleep(0.05)
+                        focus_window(prev_hwnd0)
+                    last_e_ts = time.time()
+                    last_wheel_ts = last_e_ts
+                    self._set_status("🎣 เหวี่ยงเบ็ดแล้ว! กำลังรอวงตกปลาขึ้น...", "#4ade80")
 
         while not self.stop_event.is_set():
             try:
