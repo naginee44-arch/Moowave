@@ -102,7 +102,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.3.2"
+APP_VERSION = "2.3.3"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -1859,18 +1859,18 @@ def detect_fishing_wheel(
         return (False, None, None)
 
     # 2) Detect spinning needle on inner shaft (0.45R .. 0.72R) — ANY vivid color!
-    inner_radii = np.linspace(0.45 * R, 0.72 * R, 10)
+    inner_radii = np.linspace(0.45 * R, 0.72 * R, 12)
     needle_score = np.zeros(360, dtype=np.int16)
-    s_need = max(70, int(sat_thresh) - 5)
+    s_need = max(75, int(sat_thresh) - 20)
     for r in inner_radii:
         xs = np.clip(np.round(lcx + r * _FISH_COS).astype(int), 0, hw - 1)
         ys = np.clip(np.round(lcy + r * _FISH_SIN).astype(int), 0, hh - 1)
-        needle_score += ((hsv[ys, xs, 1] >= s_need) & (hsv[ys, xs, 2] >= 95)).astype(np.int16)
+        needle_score += ((hsv[ys, xs, 1] >= s_need) & (hsv[ys, xs, 2] >= 90)).astype(np.int16)
 
     needle_runs = [
         (st, ln)
-        for (st, ln) in _find_circular_runs(needle_score >= 4)
-        if 2 <= ln <= 22
+        for (st, ln) in _find_circular_runs(needle_score >= 3)
+        if 2 <= ln <= 24
     ]
     needle_angle: float | None = None
     if needle_runs:
@@ -1883,16 +1883,32 @@ def detect_fishing_wheel(
         )
         needle_angle = (best[0] + (best[1] - 1) / 2.0) % 360.0
 
-    # 3) Detect target zone arc on outer ring track (0.83R .. 1.05R) — ANY vivid color!
-    ring_radii = np.linspace(0.83 * R, 1.05 * R, 9)
-    target_score = np.zeros(360, dtype=np.int16)
-    s_targ = max(85, int(sat_thresh) + 5)
+    # 3) Detect target zone arc on outer ring track (0.80R .. 1.08R) using MAX saturation
+    #    and Hue contrast against the median inactive ring color -> catches BOTH thin (3px)
+    #    and thick (12px) target arcs of ANY color (purple, red, green, yellow, etc.)!
+    ring_radii = np.linspace(0.80 * R, 1.08 * R, 15)
+    best_s = np.zeros(360, dtype=np.float32)
+    best_h = np.zeros(360, dtype=np.float32)
+    best_v = np.zeros(360, dtype=np.float32)
     for r in ring_radii:
         xs = np.clip(np.round(lcx + r * _FISH_COS).astype(int), 0, hw - 1)
         ys = np.clip(np.round(lcy + r * _FISH_SIN).astype(int), 0, hh - 1)
-        target_score += ((hsv[ys, xs, 1] >= s_targ) & (hsv[ys, xs, 2] >= 100)).astype(np.int16)
+        s = hsv[ys, xs, 1].astype(np.float32)
+        v = hsv[ys, xs, 2].astype(np.float32)
+        hh_val = hsv[ys, xs, 0].astype(np.float32)
+        upd = (v >= 70) & (s > best_s)
+        best_s = np.where(upd, s, best_s)
+        best_h = np.where(upd, hh_val, best_h)
+        best_v = np.where(upd, v, best_v)
 
-    t_mask = target_score >= 4
+    valid = best_s >= 30.0
+    med_s = float(np.median(best_s[valid])) if bool(np.any(valid)) else 80.0
+    med_h = float(np.median(best_h[valid])) if bool(np.any(valid)) else 95.0
+    # OpenCV Hue is circular in [0, 180)
+    dh = np.minimum(np.abs(best_h - med_h), 180.0 - np.abs(best_h - med_h))
+    s_hi = max(float(sat_thresh) + 5.0, med_s + 42.0)
+    t_mask = (best_v >= 75.0) & ((best_s >= s_hi) | ((best_s >= 95.0) & (dh >= 20.0)))
+
     if needle_angle is not None:
         na_int = int(round(needle_angle))
         for d in range(-10, 11):
@@ -2133,7 +2149,7 @@ class FarmBotHUD:
         self.fish_lead_ms_var = tk.IntVar(value=20)
         self.fish_sat_var = tk.IntVar(value=125)
         self.fish_auto_e_var = tk.BooleanVar(value=True)
-        self.fish_idle_e_sec_var = tk.IntVar(value=18)
+        self.fish_idle_e_sec_var = tk.IntVar(value=25)
         self.next_timer_ts = 0.0
         self.last_ocr_attempt = 0.0
         self.ocr_in_progress = False
@@ -3475,7 +3491,7 @@ class FarmBotHUD:
                                         if not was_in_fivem:
                                             focus_window(target_hwnd)
                                             time.sleep(0.06)
-                                        send_scan_key(SCAN_E, hold=0.08)
+                                        send_scan_key(SCAN_E, hold=1.25)
                                         if not was_in_fivem and prev_hwnd:
                                             time.sleep(0.05)
                                             focus_window(prev_hwnd)
@@ -3492,7 +3508,7 @@ class FarmBotHUD:
                             if not was_in_fivem:
                                 focus_window(target_hwnd)
                                 time.sleep(0.06)
-                            send_scan_key(SCAN_E, hold=0.08)
+                            send_scan_key(SCAN_E, hold=1.25)
                             if not was_in_fivem and prev_hwnd:
                                 time.sleep(0.05)
                                 focus_window(prev_hwnd)
