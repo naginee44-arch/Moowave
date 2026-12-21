@@ -99,7 +99,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.1.7"
+APP_VERSION = "2.1.8"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 BREED_TO_BEEF = {
@@ -2032,7 +2032,7 @@ class FarmBotHUD:
 
         tk.Button(
             r2d,
-            text="ตั้งจุดกินข้าว (× + ฮอทคีย์ 1)",
+            text="ตั้งจุดปุ่มปิด (×)",
             font=("Segoe UI", 8),
             bg="#1e293b",
             fg="#fb923c",
@@ -2412,10 +2412,10 @@ class FarmBotHUD:
 
     def _update_inv_cal_label(self):
         parts: list[str] = []
-        if self.farm_close_pos[0] > 0 and self.hotbar1_pos[0] > 0:
-            parts.append(f"กินข้าว ✓")
         if self.inv_search_pos[0] > 0 and self.inv_slot1_pos[0] > 0:
-            parts.append(f"กระเป๋า ✓")
+            parts.append("กระเป๋า ✓")
+        if self.farm_close_pos[0] > 0:
+            parts.append("ปุ่ม × ✓")
         if parts:
             self.inv_cal_lbl.config(
                 text=" | ".join(parts) + " (ผูกตามจอ FiveM)",
@@ -2423,38 +2423,30 @@ class FarmBotHUD:
             )
         else:
             self.inv_cal_lbl.config(
-                text="(ยังไม่ตั้งจุด — แนะนำกด 'ตั้งจุดกินข้าว')",
+                text="(ยังไม่ตั้งจุด — แนะนำกด 'ตั้งจุดกระเป๋า')",
                 fg="#94a3b8",
             )
 
     def _calibrate_eat_points(self):
-        """2-step hover calibration for Auto-Eat: Farm '×' close button + Inventory Hotbar Slot 1."""
+        """1-step hover calibration for Farm '×' close button."""
         def _worker():
             self._manual_action_active = True
             try:
                 for sec in (3, 2, 1):
                     self._set_status(
-                        f"[1/2] เปิดเมนูเลี้ยงสัตว์ (H) แล้วเอาเมาส์ชี้ตรงปุ่ม '×' มุมขวาบน... ({sec} วิ)",
+                        f"เปิดเมนูเลี้ยงสัตว์ (H) แล้วเอาเมาส์ชี้ตรงปุ่ม '×' มุมขวาบน... ({sec} วิ)",
                         "#fb923c",
                     )
                     time.sleep(1.0)
                 self.farm_close_pos = get_cursor_pos()
-                for sec in (6, 5, 4, 3, 2, 1):
-                    self._set_status(
-                        f"[2/2] ปิด H แล้วกด T เปิดกระเป๋า เอาเมาส์ชี้ตรงกลาง 'ช่องฮอทคีย์ 1' ฝั่งซ้าย... ({sec} วิ)",
-                        "#fb923c",
-                    )
-                    time.sleep(1.0)
-                self.hotbar1_pos = get_cursor_pos()
                 frect = self._get_current_fivem_rect()
                 if frect:
                     fx, fy, fw, fh = frect
                     self.farm_close_rel = ((self.farm_close_pos[0] - fx) / fw, (self.farm_close_pos[1] - fy) / fh)
-                    self.hotbar1_rel = ((self.hotbar1_pos[0] - fx) / fw, (self.hotbar1_pos[1] - fy) / fh)
                 self._save_config()
                 self.root.after(0, self._update_inv_cal_label)
                 self._set_status(
-                    f"บันทึกจุดกินข้าวแล้ว! ปุ่ม ×={self.farm_close_pos}, ฮอทคีย์ 1={self.hotbar1_pos}",
+                    f"บันทึกจุดปุ่มปิด (×) แล้ว! {self.farm_close_pos}",
                     "#4ade80",
                 )
             finally:
@@ -3025,10 +3017,10 @@ class FarmBotHUD:
         manual_test: bool = False,
     ) -> bool:
         """
-        Close Farm UI ('×') -> open Inventory (T) -> double-click Hotbar Slot 1 -> 2 -> 3
-          Slot 1 = ข้าวยำ | Slot 2 = ข้าวหน้าปลาซาบะ | Slot 3 = ข้าวหน้าเนื้อทะเล
-        Skips empty Hotbar slots automatically, verifies hunger rose, closes Inventory safely
-        (only if still open, never opening GTA Map), then reopens Farm menu (H).
+        Close Farm UI ('×') -> open Inventory (T) -> search food in priority order:
+          1) ข้าวขยำ  2) ข้าวหน้าปลาซาบะเทริยากิ  3) ข้าวหน้าเนื้อทะเล
+        If found in Slot 1, double-click Slot 1 to eat, verify hunger rose,
+        clear search bar, close Inventory safely (never opening GTA Map), then reopen Farm (H).
         """
         prev_hwnd = user32.GetForegroundWindow()
         prev_pos = get_cursor_pos()
@@ -3048,9 +3040,9 @@ class FarmBotHUD:
         before_hunger = read_hunger_arc_percent(rx, ry, rw, rh)
         thresh = int(self.hunger_thresh_var.get())
 
-        self._set_status("กำลังปิดเมนูเลี้ยง -> เปิดกระเป๋า (T) ดับเบิลคลิกฮอทคีย์กินข้าว...", "#f97316")
+        self._set_status("กำลังปิดเมนูเลี้ยง -> เปิดกระเป๋า (T) ค้นหาข้าวกิน...", "#f97316")
         if not self._open_inventory_clean(fivem_hwnd, centers, box_h):
-            self._set_status("เปิดกระเป๋า (T) ไม่ติด — แนะนำกด 'ตั้งจุดกินข้าว (× + ฮอทคีย์ 1)'", "#f87171")
+            self._set_status("เปิดกระเป๋า (T) ไม่ติด — ตรวจสอบจุดกระเป๋า/ปุ่มปิด (×)", "#f87171")
             if reopen_farm and not _is_aborted():
                 _sh, parsed_farm = self._detect_farm_panel_state()
                 if parsed_farm is None:
@@ -3058,27 +3050,31 @@ class FarmBotHUD:
                     time.sleep(0.95)
             return False
 
-        _cal_close, (hb1_x, hb1_y), hotbar_dy = self._get_eat_coords(fivem_hwnd)
-        hotbar_slots = [
-            (0, "ฮอทคีย์ช่อง 1 (ข้าวยำ)"),
-            (1, "ฮอทคีย์ช่อง 2 (ปลาซาบะ)"),
-            (2, "ฮอทคีย์ช่อง 3 (เนื้อทะเล)"),
+        search_pos, slot1_pos, _slot_dx, _use_btn_dy = self._get_inv_coords(fivem_hwnd)
+        food_queries = [
+            "ข้าวขยำ",
+            "ข้าวหน้าปลาซาบะเทริยากิ",
+            "ข้าวหน้าเนื้อทะเล",
         ]
 
         ate = False
-        tried_any = False
-        for slot_idx, label in hotbar_slots:
+        found_any = False
+        for query in food_queries:
             if _is_aborted():
                 break
-            hx = hb1_x
-            hy = hb1_y + slot_idx * hotbar_dy
-            # Skip empty Hotbar slots strictly inside this 86px slot card
-            if not has_item_in_hotbar_slot(hx, hy):
+            if not self._is_inventory_open(fivem_hwnd):
+                send_scan_key(SCAN_T, hold=0.08)
+                time.sleep(0.55)
+            self._set_status(f"ค้นหา '{query}' ในกระเป๋า...", "#f97316")
+            paste_text_at(search_pos[0], search_pos[1], query)
+            if _wait(0.28):
+                break
+            if not has_item_in_slot(slot1_pos[0], slot1_pos[1]):
                 continue
 
-            tried_any = True
-            self._set_status(f"ดับเบิลคลิกกินข้าว {label}...", "#f97316")
-            double_click_at(hx, hy, rest_pos=(hx + 95, hy))
+            found_any = True
+            self._set_status(f"เจอ '{query}' -> ดับเบิลคลิกกินข้าว...", "#f97316")
+            double_click_at(slot1_pos[0], slot1_pos[1], rest_pos=(slot1_pos[0] + 120, slot1_pos[1]))
 
             # Poll hunger up to 3.2s so we finish as soon as hunger rises
             deadline = time.time() + 3.2
@@ -3095,32 +3091,31 @@ class FarmBotHUD:
                     if rose:
                         ate = True
                         self.last_eat_ts = time.time()
-                        self._set_status(f"กินข้าวจาก {label} สำเร็จ! (หิว {after_hunger}%)", "#4ade80")
+                        self._set_status(f"กิน '{query}' สำเร็จ! (หิว {after_hunger}%)", "#4ade80")
                         break
                 if _wait(0.55):
                     break
 
             if ate:
                 break
-            # If Hunger box wasn't calibrated during manual test (before_hunger is None),
-            # a real occupied slot was double-clicked -> treat as eaten and stop
+            # If Hunger box wasn't calibrated during manual test, a real found item was double-clicked -> done
             if before_hunger is None:
                 ate = True
                 self.last_eat_ts = time.time()
-                self._set_status(f"ดับเบิลคลิกกินข้าว {label} แล้ว!", "#4ade80")
+                self._set_status(f"ดับเบิลคลิกกิน '{query}' แล้ว!", "#4ade80")
                 break
-            # If eating auto-closed inventory before trying next slot, reopen T
-            if not self._is_inventory_open(fivem_hwnd):
-                send_scan_key(SCAN_T, hold=0.08)
-                time.sleep(0.55)
 
         if not ate:
             self.last_eat_ts = time.time()
-            if not tried_any:
-                self._set_status("ไม่พบข้าวในฮอทคีย์ช่อง 1-3 (ลองกด 'ตั้งจุดกินข้าว' ให้ตรงช่อง 1)", "#fbbf24")
+            if not found_any:
+                self._set_status("ไม่พบ ข้าวขยำ / ข้าวหน้าปลาซาบะเทริยากิ / ข้าวหน้าเนื้อทะเล ในกระเป๋า", "#fbbf24")
             else:
-                self._set_status("ดับเบิลคลิกฮอทคีย์แล้วแต่ค่าหิวยังไม่เพิ่ม", "#fbbf24")
+                self._set_status("ดับเบิลคลิกข้าวแล้วแต่ค่าหิวยังไม่เพิ่ม", "#fbbf24")
 
+        # Clear search bar if inventory is still open before closing
+        if self._is_inventory_open(fivem_hwnd):
+            paste_text_at(search_pos[0], search_pos[1], "")
+            time.sleep(0.10)
         self._close_inventory_and_reopen_farm(fivem_hwnd, reopen_farm=reopen_farm)
 
         if not was_in_fivem:
