@@ -101,7 +101,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.2.3"
+APP_VERSION = "2.2.4"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 BREED_TO_BEEF = {
@@ -2625,7 +2625,7 @@ class FarmBotHUD:
                 rect.left + int(round(self.inv_slot1_rel[0] * fw)),
                 rect.top + int(round(self.inv_slot1_rel[1] * fh)),
             )
-        elif self.inv_search_pos[0] > 0 and self.inv_slot1_pos[0] > 0:
+        elif self.inv_search_pos != (0, 0) and self.inv_slot1_pos != (0, 0):
             search_pos = self.inv_search_pos
             slot1_pos = self.inv_slot1_pos
         else:
@@ -2732,7 +2732,7 @@ class FarmBotHUD:
             restore_window(fivem_hwnd)
             time.sleep(0.20)
             if centers:
-                click_at(centers[0][0], max(40, centers[0][1] - 75), rest_pos=None)
+                click_at(centers[0][0], int(centers[0][1] - 75), rest_pos=None)
                 time.sleep(0.15)
 
             # Close Farm menu safely via its '×' button
@@ -2961,10 +2961,11 @@ class FarmBotHUD:
         """
         search_pos, slot1_pos, _slot_dx, _use_btn_dy = self._get_inv_coords(fivem_hwnd)
         # 1) Fast cyan-pill check at (slot1_pos[0], search_pos[1]) via single BitBlt (~2ms)
+        # Note: Do NOT clamp to 0 because left/top secondary monitors have negative X/Y!
         if HAS_CV2 and ImageGrab is not None and np is not None:
             try:
-                x0 = max(0, int(slot1_pos[0] - 46))
-                y0 = max(0, int(search_pos[1] - 14))
+                x0 = int(slot1_pos[0] - 46)
+                y0 = int(search_pos[1] - 14)
                 shot = ImageGrab.grab(bbox=(x0, y0, x0 + 93, y0 + 29), all_screens=True)
                 arr = np.array(shot)
                 cyan_mask = (arr[:, :, 2] > 165) & (arr[:, :, 1] > 125) & (arr[:, :, 0] < 90)
@@ -2994,15 +2995,27 @@ class FarmBotHUD:
         if not allow_ocr:
             return False
 
-        # 2) Fallback OCR on top category bar
-        rx = max(0, search_pos[0] - 540)
-        ry = max(0, search_pos[1] - 24)
-        txt = read_text_from_screen(rx, ry, 620, 48).lower()
+        # 2) Fallback OCR on top category/header bar (preserve negative X/Y for multi-monitor!)
+        rx = int(search_pos[0] - 540)
+        ry = int(search_pos[1] - 50)
+        txt = read_text_from_screen(rx, ry, 660, 96).lower()
         if not txt:
             return False
         hits = sum(
             1
-            for kw in ("drug", "fashion", "weapon", "fighting", "food", "fooo", "key", "search")
+            for kw in (
+                "drug",
+                "fashion",
+                "weapon",
+                "fighting",
+                "food",
+                "fooo",
+                "key",
+                "search",
+                "inventory",
+                "wavevy",
+                "all",
+            )
             if kw in txt
         )
         return hits >= 1
@@ -3042,7 +3055,7 @@ class FarmBotHUD:
         cal_close, _hb1, _hb_dy = self._get_eat_coords(fivem_hwnd)
         if cal_close is not None and cal_close[0] >= self.overlay.x + int(self.overlay.w * 0.65):
             # Wake NUI focus inside the Farm header bar to the left of '×' so click is never swallowed
-            click_at(max(40, cal_close[0] - 260), cal_close[1], rest_pos=None)
+            click_at(int(cal_close[0] - 260), cal_close[1], rest_pos=None)
             time.sleep(0.14)
             click_at(cal_close[0], cal_close[1], rest_pos=None)
             time.sleep(0.35)
@@ -3050,14 +3063,14 @@ class FarmBotHUD:
             if is_farm_menu_closed(centers, samples_after, box_h):
                 return
         elif centers:
-            click_at(centers[0][0], max(40, centers[0][1] - 75), rest_pos=None)
+            click_at(centers[0][0], int(centers[0][1] - 75), rest_pos=None)
             time.sleep(0.15)
 
         # 2) Fallback: OpenCV exact '×' button search in top-right zone of Farm UI
         w = max(200, int(self.overlay.w))
         btn_top = int(self.overlay.y + self.overlay.HEADER_H)
         search_x = int(self.overlay.x + 0.88 * w)
-        search_y = max(0, int(btn_top - 0.44 * w))
+        search_y = int(btn_top - 0.44 * w)
         search_w = int(0.18 * w)
         search_h = int(0.32 * w)
         m_close = find_template_in_rect("farm_close_x.png", search_x, search_y, search_w, search_h, threshold=0.60)
