@@ -18,7 +18,7 @@ except Exception:
         pass
 
 APP_NAME = "MooWave"
-APP_VERSION = "2.4.1"
+APP_VERSION = "2.4.2"
 PUBLISHER = "MooWave Studio"
 CREATE_NO_WINDOW = 0x08000000
 
@@ -312,21 +312,38 @@ class InstallerApp:
     def _do_install(self):
         try:
             install_dir = self.install_dir_var.get().strip() or DEFAULT_INSTALL_DIR
-            self._set_progress(0.15, "กำลังเตรียมโฟลเดอร์ติดตั้ง...")
-            # Close any running MooWave.exe before overwriting
-            subprocess.run(
-                ["taskkill", "/F", "/IM", "MooWave.exe"],
-                creationflags=CREATE_NO_WINDOW,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            time.sleep(0.25)
+            self._set_progress(0.15, "กำลังปิด MooWave ตัวเก่าและเตรียมโฟลเดอร์...")
+            # Close any running MooWave.exe (works even on elevated instances because Setup runs as Admin!)
+            for _ in range(3):
+                subprocess.run(
+                    ["taskkill", "/F", "/IM", "MooWave.exe"],
+                    creationflags=CREATE_NO_WINDOW,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                time.sleep(0.30)
             os.makedirs(install_dir, exist_ok=True)
 
             self._set_progress(0.45, "กำลังคัดลอก MooWave.exe และไอคอน...")
             dst_exe = os.path.join(install_dir, "MooWave.exe")
             dst_ico = os.path.join(install_dir, "moowave.ico")
-            shutil.copy2(PAYLOAD_EXE, dst_exe)
+            last_err = None
+            for attempt in range(8):
+                try:
+                    shutil.copy2(PAYLOAD_EXE, dst_exe)
+                    last_err = None
+                    break
+                except PermissionError as e:
+                    last_err = e
+                    subprocess.run(
+                        ["taskkill", "/F", "/IM", "MooWave.exe"],
+                        creationflags=CREATE_NO_WINDOW,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    time.sleep(0.40)
+            if last_err is not None:
+                raise last_err
             if os.path.exists(ICON_ICO):
                 shutil.copy2(ICON_ICO, dst_ico)
 
