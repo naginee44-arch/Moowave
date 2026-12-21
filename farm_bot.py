@@ -99,7 +99,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.1.10"
+APP_VERSION = "2.1.11"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 BREED_TO_BEEF = {
@@ -894,14 +894,38 @@ def read_hunger_arc_percent(x: int, y: int, w: int, h: int) -> int | None:
         return None
     hdc = user32.GetDC(0)
     try:
-        # 1) Locate white food icon centroid in upper 62% of the box (excludes bottom number pill)
+        # 1) Locate the dark HUD circle centroid first (brightness < 45) so bright white snow
+        # outside the circle NEVER pulls the center off-target!
+        dx_sum = 0.0
+        dy_sum = 0.0
+        dc = 0
+        x0, x1 = int(x + 4), int(x + w - 4)
+        y0, y1 = int(y + 4), int(y + int(h * 0.82))
+        for py in range(y0, y1, 2):
+            for px in range(x0, x1, 2):
+                cref = gdi32.GetPixel(hdc, px, py)
+                if cref == -1 or cref == 0xFFFFFFFF:
+                    continue
+                r = cref & 0xFF
+                g = (cref >> 8) & 0xFF
+                b = (cref >> 16) & 0xFF
+                if ((r + g + b) / 3.0) < 45:
+                    dx_sum += px
+                    dy_sum += py
+                    dc += 1
+        if dc < 20:
+            return None
+        cx = dx_sum / dc
+        cy = dy_sum / dc
+
+        # 1.5) Refine center using ONLY the white rice-bowl icon pixels strictly inside the dark circle (<= 11px)
         wx = 0.0
         wy = 0.0
         wc = 0
-        x0, x1 = int(x + 4), int(x + w - 4)
-        y0, y1 = int(y + 4), int(y + int(h * 0.62))
-        for py in range(y0, y1, 2):
-            for px in range(x0, x1, 2):
+        rx0, rx1 = int(round(cx - 11)), int(round(cx + 11))
+        ry0, ry1 = int(round(cy - 11)), int(round(cy + 11))
+        for py in range(ry0, ry1 + 1, 2):
+            for px in range(rx0, rx1 + 1, 2):
                 cref = gdi32.GetPixel(hdc, px, py)
                 if cref == -1 or cref == 0xFFFFFFFF:
                     continue
@@ -953,7 +977,7 @@ def read_hunger_arc_percent(x: int, y: int, w: int, h: int) -> int | None:
                 r = cref & 0xFF
                 g = (cref >> 8) & 0xFF
                 b = (cref >> 16) & 0xFF
-                if b > 140 and r < 85 and (b - r) > 75:
+                if b > 140 and r < 95 and (b - r) > 75:
                     filled += 1
                     break
         # Subtract 2% to compensate for the rounded stroke end-caps of the arc
