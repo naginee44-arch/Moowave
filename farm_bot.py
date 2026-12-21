@@ -102,7 +102,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.3.5"
+APP_VERSION = "2.3.6"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -2045,16 +2045,26 @@ class FishingOverlay:
             c.create_line(cx - 7, cy, cx + 7, cy, fill="#38bdf8", width=1)
             c.create_line(cx, cy - 7, cx, cy + 7, fill="#38bdf8", width=1)
 
-        # Target ring circle (align this circle onto the fishing wheel's colored track!)
-        c.create_oval(
-            cx - r, cy - r, cx + r, cy + r,
-            outline=col,
-            width=2 if self.locked else 3,
-            dash=(6, 4) if not self.locked else (),
-        )
+        # Target ring circle:
+        # - Unlocked (setup): dashed alignment circle at exact scan radius r (0.40*w)
+        # - Locked (running): outer halo at 0.49*w (well OUTSIDE 1.08*r scan zone!) so our
+        #   own cyan overlay line NEVER overlaps or blinds the color detector!
         if self.locked:
-            c.create_rectangle(cx - 32, self.HEADER_H - 12, cx + 32, self.HEADER_H + 4, fill="#0f172a", outline=col)
+            r_halo = max(r + 12, int(round(w * 0.49)))
+            c.create_oval(
+                cx - r_halo, cy - r_halo, cx + r_halo, cy + r_halo,
+                outline=col,
+                width=2,
+            )
+            c.create_rectangle(cx - 42, self.HEADER_H - 12, cx + 42, self.HEADER_H + 4, fill="#0f172a", outline=col)
             c.create_text(cx, self.HEADER_H - 4, text=self.status_tag, fill=col, font=("Segoe UI", 7, "bold"))
+        else:
+            c.create_oval(
+                cx - r, cy - r, cx + r, cy + r,
+                outline=col,
+                width=3,
+                dash=(6, 4),
+            )
 
     def _on_press(self, event):
         if self.locked:
