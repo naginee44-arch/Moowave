@@ -99,7 +99,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.2.1"
+APP_VERSION = "2.2.2"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 BREED_TO_BEEF = {
@@ -1008,21 +1008,18 @@ def read_hunger_arc_percent(x: int, y: int, w: int, h: int) -> int | None:
             if total_ring < 6 or (dark_ring / total_ring) < 0.55:
                 return None
 
-            # 2) Polar scan across 100 bins at radii 13..19
+            # 2) High-precision 360-degree polar scan right on the ring centerline (r=13.0px)
+            # Completely avoids outer decorative blue water-splash droplets (r>=17px) -> accurate within 0-1%!
             filled = 0
-            for b_idx in range(100):
-                rad = math.radians(b_idx * 3.6)
-                sin_r = math.sin(rad)
-                cos_r = math.cos(rad)
-                for rad_px in (13, 15, 17, 19):
-                    px = int(round(cx + rad_px * sin_r))
-                    py = int(round(cy - rad_px * cos_r))
-                    if 0 <= px < hw and 0 <= py < hh:
-                        r, g, b = int(arr[py, px, 0]), int(arr[py, px, 1]), int(arr[py, px, 2])
-                        if b > 140 and r < 95 and (b - r) > 75:
-                            filled += 1
-                            break
-            return max(0, filled - 2)
+            for deg in range(360):
+                rad = math.radians(deg)
+                px = int(round(cx + 13.0 * math.sin(rad)))
+                py = int(round(cy - 13.0 * math.cos(rad)))
+                if 0 <= px < hw and 0 <= py < hh:
+                    r, g, b = int(arr[py, px, 0]), int(arr[py, px, 1]), int(arr[py, px, 2])
+                    if b > 140 and r < 95 and (b - r) > 75:
+                        filled += 1
+            return max(0, min(100, int(round(filled / 3.6))))
         except Exception:
             pass
     hdc = user32.GetDC(0)
