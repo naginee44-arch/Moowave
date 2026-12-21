@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.4.4"
+APP_VERSION = "2.4.5"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -130,6 +130,8 @@ try:
 except Exception:
     CONFIG_PATH = os.path.join(EXE_DIR, "config.json")
 LEGACY_CONFIG_PATH = os.path.join(EXE_DIR, "config.json")
+FISHING_LOG_PATH = os.path.join(os.path.dirname(CONFIG_PATH), "fishing_log.jsonl")
+MISSED_WHEELS_DIR = os.path.join(os.path.dirname(CONFIG_PATH), "missed_wheels")
 
 OCR_SCRIPT_PATH = os.path.join(RESOURCE_DIR, "ocr_timer.ps1")
 TEMPLATES_DIR = os.path.join(RESOURCE_DIR, "assets", "templates")
@@ -1848,12 +1850,38 @@ def _angle_in_arc(angle: float, start: float, length: float, margin: float = 0.0
     return offset <= eff_len
 
 
+def _log_fishing_event(record: dict, miss_shot=None):
+    """Append fishing color/hit/miss telemetry to fishing_log.jsonl and save PNG on miss."""
+    try:
+        record["ts"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        if miss_shot is not None:
+            os.makedirs(MISSED_WHEELS_DIR, exist_ok=True)
+            fname = f"miss_{time.strftime('%Y%m%d_%H%M%S')}.png"
+            fpath = os.path.join(MISSED_WHEELS_DIR, fname)
+            miss_shot.save(fpath)
+            record["snapshot"] = fname
+            # Keep max 30 latest missed snapshots
+            existing = sorted(
+                f for f in os.listdir(MISSED_WHEELS_DIR) if f.endswith(".png")
+            )
+            for old in existing[:-30]:
+                try:
+                    os.remove(os.path.join(MISSED_WHEELS_DIR, old))
+                except Exception:
+                    pass
+        with open(FISHING_LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
 def detect_fishing_wheel(
     cx: int,
     cy: int,
     radius: int,
     sat_thresh: int = 125,
     need_target: bool = True,
+    debug_out: dict | None = None,
 ) -> tuple[bool, float | None, tuple[float, float] | None]:
     """
     Universal color-blind-free detector for circular fishing skill-check wheels.
@@ -1938,6 +1966,15 @@ def detect_fishing_wheel(
         )
         needle_angle = (best[0] + (best[1] - 1) / 2.0) % 360.0
 
+    if debug_out is not None:
+        debug_out["shot"] = shot
+        debug_out["med_in"] = [int(v) for v in med_in]
+        if needle_angle is not None:
+            na_rad = math.radians(needle_angle)
+            nx = int(np.clip(round(lcx + 0.58 * R * math.cos(na_rad)), 0, hw - 1))
+            ny = int(np.clip(round(lcy + 0.58 * R * math.sin(na_rad)), 0, hh - 1))
+            debug_out["needle_rgb"] = [int(v) for v in rgb[ny, nx]]
+
     if not need_target:
         return (True, needle_angle, None)
 
@@ -1983,6 +2020,15 @@ def detect_fishing_wheel(
     if target_runs:
         best_t = max(target_runs, key=lambda run: run[1])
         target_arc = (float(best_t[0]), float(best_t[1]))
+
+    if debug_out is not None:
+        debug_out["med_ring"] = [int(v) for v in med_ring]
+        debug_out["p94"] = round(p94, 1)
+        debug_out["thr"] = round(thr, 1)
+        debug_out["max_dist"] = round(float(dist.max()), 1)
+        if target_arc is not None:
+            mid_deg = int(round((target_arc[0] + target_arc[1] / 2.0) % 360))
+            debug_out["arc_rgb"] = [int(v) for v in best_rgb[mid_deg]]
 
     return (True, needle_angle, target_arc)
 
@@ -3558,6 +3604,7 @@ class FarmBotHUD:
         last_e_ts = 0.0
         wheel_seen_start = 0.0
         pressed_this_wheel = False
+        round_dbg: dict = {}
 
         def _do_hold_e(reason: str):
             nonlocal last_e_ts, last_wheel_ts
@@ -3597,31 +3644,49 @@ class FarmBotHUD:
                 # Once target arc is confirmed for 2 frames, skip ring scan for 2x faster needle tracking!
                 need_target = (cached_arc is None) or (cached_arc_hits < 2)
                 visible, needle_deg, arc = detect_fishing_wheel(
-                    cx, cy, radius, sat_thresh=sat_thresh, need_target=need_target
+                    cx, cy, radius, sat_thresh=sat_thresh, need_target=need_target, debug_out=round_dbg
                 )
                 now = time.time()
 
                 if not visible:
                     # If a wheel stayed up >= 2.0s and vanished WITHOUT us pressing SPACE,
-                    # it timed out / exited fishing -> immediately Hold E (no 18s wait)!
+                    # log the miss + wheel snapshot, then immediately Hold E (no 18s wait)!
                     if (
-                        auto_e
-                        and wheel_seen_start > 0.0
+                        wheel_seen_start > 0.0
                         and not pressed_this_wheel
                         and (now - wheel_seen_start) >= 2.0
-                        and (now - last_e_ts) >= 3.0
                     ):
+                        _log_fishing_event(
+                            {
+                                "status": "miss",
+                                "seen_sec": round(now - wheel_seen_start, 2),
+                                "moved_frames": moved_frames,
+                                "had_arc": cached_arc is not None,
+                                "arc": list(cached_arc) if cached_arc else None,
+                                "needle_rgb": round_dbg.get("needle_rgb"),
+                                "arc_rgb": round_dbg.get("arc_rgb"),
+                                "med_ring": round_dbg.get("med_ring"),
+                                "med_in": round_dbg.get("med_in"),
+                                "p94": round_dbg.get("p94"),
+                                "thr": round_dbg.get("thr"),
+                                "max_dist": round_dbg.get("max_dist"),
+                            },
+                            miss_shot=round_dbg.get("shot"),
+                        )
+                        round_dbg.clear()
                         wheel_seen_start = 0.0
                         cached_arc = None
                         cached_arc_hits = 0
                         prev_needle = None
                         moved_frames = 0
                         omega = 150.0
-                        self.stop_event.wait(0.8)
-                        if not self.stop_event.is_set():
-                            _do_hold_e("🎣 พลาดรอบเมื่อกี้ -> กด E ค้างเข้าตกปลาใหม่ทันที!")
+                        if auto_e and (now - last_e_ts) >= 3.0:
+                            self.stop_event.wait(0.8)
+                            if not self.stop_event.is_set():
+                                _do_hold_e("🎣 พลาดรอบเมื่อกี้ (บันทึกสีแล้ว) -> กด E ค้างเข้าตกใหม่ทันที!")
                         continue
 
+                    round_dbg.clear()
                     wheel_seen_start = 0.0
                     pressed_this_wheel = False
                     cached_arc = None
@@ -3707,6 +3772,24 @@ class FarmBotHUD:
                             last_press_ts = time.time()
                             pressed_this_wheel = True
                             self.click_count += 1
+                            _log_fishing_event(
+                                {
+                                    "status": "hit",
+                                    "needle_deg": round(needle_deg, 1),
+                                    "pred_deg": round(pred_deg, 1),
+                                    "arc_start": round(arc_start, 1),
+                                    "arc_len": round(arc_len, 1),
+                                    "omega": round(omega, 1),
+                                    "lead_ms": lead_ms,
+                                    "needle_rgb": round_dbg.get("needle_rgb"),
+                                    "arc_rgb": round_dbg.get("arc_rgb"),
+                                    "med_ring": round_dbg.get("med_ring"),
+                                    "p94": round_dbg.get("p94"),
+                                    "thr": round_dbg.get("thr"),
+                                    "max_dist": round_dbg.get("max_dist"),
+                                }
+                            )
+                            round_dbg.clear()
                             cached_arc = None
                             cached_arc_hits = 0
                             prev_needle = None
