@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.4.5"
+APP_VERSION = "2.4.6"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -587,7 +587,8 @@ def send_space_key(hold: float = 0.055):
 
 
 def send_hold_e(hold: float = 1.35):
-    send_key_both(VK_E, SCAN_E, hold=hold)
+    """Hold 'E' using hardware scan code (KEYEVENTF_SCANCODE) for GTA V / FiveM DirectInput."""
+    send_scan_key(SCAN_E, hold=hold)
 
 
 def send_vk_key(vk_code: int, hold: float = 0.04):
@@ -3617,8 +3618,8 @@ class FarmBotHUD:
             self._set_status(reason, "#38bdf8")
             if not was_in_fivem:
                 restore_window(fivem_hwnd)
-                time.sleep(0.12)
-            send_hold_e(hold=1.35)
+                time.sleep(0.28)
+            send_hold_e(hold=1.40)
             if not was_in_fivem and prev_hwnd and prev_hwnd != fivem_hwnd:
                 time.sleep(0.06)
                 focus_window(prev_hwnd)
