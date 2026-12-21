@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.3.8"
+APP_VERSION = "2.3.9"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -576,8 +576,12 @@ def send_key_both(vk_code: int, scan_code: int, hold: float = 0.045):
     time.sleep(0.03)
 
 
-def send_space_key(hold: float = 0.045):
-    send_key_both(VK_SPACE, SCAN_SPACE, hold=hold)
+def send_space_key(hold: float = 0.055):
+    """Send Spacebar via keybd_event with BOTH VK_SPACE (0x20) and SCAN_SPACE (0x39)."""
+    user32.keybd_event(VK_SPACE, SCAN_SPACE, 0, 0)
+    time.sleep(hold)
+    user32.keybd_event(VK_SPACE, SCAN_SPACE, KEYEVENTF_KEYUP, 0)
+    time.sleep(0.03)
 
 
 def send_hold_e(hold: float = 1.35):
@@ -1925,45 +1929,28 @@ def detect_fishing_wheel(
         )
         needle_angle = (best[0] + (best[1] - 1) / 2.0) % 360.0
 
-    # 3) Detect target zone arc on outer ring track (0.80R .. 1.08R) using MAX saturation
-    #    and Hue contrast against the median inactive ring color -> catches BOTH thin (3px)
-    #    and thick (12px) target arcs of ANY color (purple, red, green, yellow, etc.)!
-    ring_radii = np.linspace(0.80 * R, 1.08 * R, 15)
-    best_s = np.zeros(360, dtype=np.float32)
-    best_h = np.zeros(360, dtype=np.float32)
-    best_v = np.zeros(360, dtype=np.float32)
-    for r in ring_radii:
+    # 3) Detect target zone arc:
+    #    Primary: Inward thick band (0.77R .. 0.88R) — ONLY the thick colored target arc
+    #    sticks inward past the thin dark teal ring -> exact degree precision for orange,
+    #    lavender, purple, green, yellow, red, etc.!
+    band_v = np.zeros(360, dtype=np.float32)
+    band_s = np.zeros(360, dtype=np.float32)
+    for r in np.linspace(0.80 * R, 0.96 * R, 10):
         xs = np.clip(np.round(lcx + r * _FISH_COS).astype(int), 0, hw - 1)
         ys = np.clip(np.round(lcy + r * _FISH_SIN).astype(int), 0, hh - 1)
-        s = hsv[ys, xs, 1].astype(np.float32)
         v = hsv[ys, xs, 2].astype(np.float32)
-        hh_val = hsv[ys, xs, 0].astype(np.float32)
-        upd = (v >= 70) & (s > best_s)
-        best_s = np.where(upd, s, best_s)
-        best_h = np.where(upd, hh_val, best_h)
-        best_v = np.where(upd, v, best_v)
+        s = hsv[ys, xs, 1].astype(np.float32)
+        upd = v > band_v
+        band_v = np.where(upd, v, band_v)
+        band_s = np.where(upd, s, band_s)
 
-    valid = best_s >= 30.0
-    med_s = float(np.median(best_s[valid])) if bool(np.any(valid)) else 80.0
-    med_h = float(np.median(best_h[valid])) if bool(np.any(valid)) else 95.0
-    med_v = float(np.median(best_v[valid])) if bool(np.any(valid)) else 110.0
-    # OpenCV Hue is circular in [0, 180)
-    dh = np.minimum(np.abs(best_h - med_h), 180.0 - np.abs(best_h - med_h))
-    s_hi = max(float(sat_thresh) + 5.0, med_s + 42.0)
-    v_hi = max(150.0, med_v + 48.0)
-    # Catch: (1) vivid high-sat arc, (2) hue-contrasting arc, OR (3) bright pastel arc (e.g. light lavender/yellow)
-    t_mask = (best_v >= 75.0) & (
-        (best_s >= s_hi)
-        | ((best_s >= 80.0) & (dh >= 18.0))
-        | ((best_v >= v_hi) & (best_s >= 55.0))
-    )
-
+    med_bv = float(np.median(band_v))
+    t_mask = (band_v >= max(95.0, med_bv + 52.0)) & (band_s >= 50.0)
     if needle_angle is not None:
         na_int = int(round(needle_angle))
-        for d in range(-10, 11):
+        for d in range(-12, 13):
             t_mask[(na_int + d) % 360] = False
 
-    # Bridge tiny 1-2 deg gaps caused by anti-aliasing
     bridged = t_mask.copy()
     for a in range(360):
         if not bridged[a] and t_mask[(a - 1) % 360] and t_mask[(a + 1) % 360]:
@@ -1972,8 +1959,41 @@ def detect_fishing_wheel(
     target_runs = [
         (st, ln)
         for (st, ln) in _find_circular_runs(bridged)
-        if 12 <= ln <= 115
+        if 14 <= ln <= 95
     ]
+
+    # Fallback: Outer ring Hue/Sat contrast (0.85R .. 1.04R) for thin 3px target arcs
+    if not target_runs:
+        ring_radii = np.linspace(0.85 * R, 1.04 * R, 12)
+        best_s = np.zeros(360, dtype=np.float32)
+        best_h = np.zeros(360, dtype=np.float32)
+        best_v = np.zeros(360, dtype=np.float32)
+        for r in ring_radii:
+            xs = np.clip(np.round(lcx + r * _FISH_COS).astype(int), 0, hw - 1)
+            ys = np.clip(np.round(lcy + r * _FISH_SIN).astype(int), 0, hh - 1)
+            s = hsv[ys, xs, 1].astype(np.float32)
+            v = hsv[ys, xs, 2].astype(np.float32)
+            hh_val = hsv[ys, xs, 0].astype(np.float32)
+            upd = (v >= 70) & (s > best_s)
+            best_s = np.where(upd, s, best_s)
+            best_h = np.where(upd, hh_val, best_h)
+            best_v = np.where(upd, v, best_v)
+        valid = best_s >= 30.0
+        med_s = float(np.median(best_s[valid])) if bool(np.any(valid)) else 80.0
+        med_h = float(np.median(best_h[valid])) if bool(np.any(valid)) else 95.0
+        dh = np.minimum(np.abs(best_h - med_h), 180.0 - np.abs(best_h - med_h))
+        s_hi = max(float(sat_thresh) + 5.0, med_s + 42.0)
+        t_mask2 = (best_v >= 75.0) & ((best_s >= s_hi) | ((best_s >= 90.0) & (dh >= 20.0)))
+        if needle_angle is not None:
+            na_int = int(round(needle_angle))
+            for d in range(-12, 13):
+                t_mask2[(na_int + d) % 360] = False
+        target_runs = [
+            (st, ln)
+            for (st, ln) in _find_circular_runs(t_mask2)
+            if 14 <= ln <= 95
+        ]
+
     target_arc: tuple[float, float] | None = None
     if target_runs:
         best_t = max(target_runs, key=lambda run: run[1])
@@ -2034,19 +2054,25 @@ class FishingOverlay:
 
     def set_visible(self, visible: bool):
         self.visible = bool(visible)
-        if self.visible:
+        if self.visible and not self.locked:
             self.win.deiconify()
             self.win.attributes("-topmost", True)
             self.redraw()
-            set_click_through(self.win, self.locked)
+            set_click_through(self.win, False)
         else:
             self.win.withdraw()
 
     def set_locked(self, locked: bool):
         self.locked = bool(locked)
-        self.redraw()
         if self.visible:
-            set_click_through(self.win, self.locked)
+            if self.locked:
+                # Completely hide overlay while bot runs so ZERO overlay pixels ever touch the wheel!
+                self.win.withdraw()
+            else:
+                self.win.deiconify()
+                self.win.attributes("-topmost", True)
+                self.redraw()
+                set_click_through(self.win, False)
 
     def flash_hit(self):
         self.ring_color = "#22c55e"
@@ -3642,7 +3668,7 @@ class FarmBotHUD:
                     # Only fire SPACE once the needle is confirmed actively spinning clockwise!
                     if moved_frames >= 2 and cached_arc is not None and (now - last_press_ts) >= 0.45:
                         arc_start, arc_len = cached_arc
-                        margin = min(4.0, arc_len * 0.15)
+                        margin = min(7.0, arc_len * 0.22)
                         pred_deg = (needle_deg + omega * (lead_ms / 1000.0)) % 360.0
                         if _angle_in_arc(pred_deg, arc_start, arc_len, margin=margin) or _angle_in_arc(
                             needle_deg, arc_start, arc_len, margin=margin
@@ -3653,7 +3679,7 @@ class FarmBotHUD:
                             if not was_in_fivem and fivem_hwnd:
                                 focus_window(fivem_hwnd)
                                 time.sleep(0.015)
-                            send_space_key(hold=0.045)
+                            send_space_key(hold=0.055)
                             if not was_in_fivem and prev_hwnd and prev_hwnd != fivem_hwnd:
                                 time.sleep(0.025)
                                 focus_window(prev_hwnd)
