@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.4.0"
+APP_VERSION = "2.4.1"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -1856,12 +1856,13 @@ def detect_fishing_wheel(
     need_target: bool = True,
 ) -> tuple[bool, float | None, tuple[float, float] | None]:
     """
-    Ultra-fast color-agnostic detector for circular fishing skill-check wheels.
-    Works for ANY needle color and ANY target zone color (orange, lavender, dark blue,
-    dark purple, green, red, yellow, ...).
-    When need_target=False (arc already locked for this round), skips ring scan for max FPS!
+    Universal color-blind-free detector for circular fishing skill-check wheels.
+    Uses pure RGB distance from the dark interior & median ring color — ZERO HSV
+    saturation blind spots, so it detects EVERY color (white, gray, dark blue, dark red,
+    dark purple, pastel lavender, pink, orange, yellow, green, cyan) for BOTH the
+    spinning needle AND the target zone at maximum FPS!
     """
-    if not (HAS_CV2 and ImageGrab is not None and np is not None and _FISH_COS is not None):
+    if not (ImageGrab is not None and np is not None and _FISH_COS is not None):
         return (False, None, None)
 
     R = max(24, int(radius))
@@ -1871,7 +1872,7 @@ def detect_fishing_wheel(
 
     try:
         shot = ImageGrab.grab(bbox=(x0, y0, x1, y1), all_screens=True)
-        rgb = np.array(shot)
+        rgb = np.array(shot, dtype=np.float32)
     except Exception:
         return (False, None, None)
 
@@ -1879,38 +1880,46 @@ def detect_fishing_wheel(
     if hh < 20 or hw < 20:
         return (False, None, None)
 
-    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
     lcx, lcy = pad, pad
 
-    # 1) Fast center white 'SPACE' text check + dark background check
+    # 1) Fast center white 'SPACE' text check + dark interior check (pure NumPy, no HSV conversion!)
     cx0 = max(0, int(lcx - 0.42 * R))
     cx1 = min(hw, int(lcx + 0.42 * R))
     cy0 = max(0, int(lcy - 0.20 * R))
     cy1 = min(hh, int(lcy + 0.20 * R))
-    center_hsv = hsv[cy0:cy1, cx0:cx1]
-    white_px = int(np.count_nonzero((center_hsv[:, :, 1] < 45) & (center_hsv[:, :, 2] >= 195)))
+    center_rgb = rgb[cy0:cy1, cx0:cx1]
+    c_max = np.max(center_rgb, axis=2)
+    c_min = np.min(center_rgb, axis=2)
+    white_px = int(np.count_nonzero((c_max >= 195.0) & ((c_max - c_min) < 42.0)))
     if white_px < 22:
         return (False, None, None)
 
-    bg_radii = np.linspace(0.50 * R, 0.76 * R, 4)
-    dark_count = 0
-    total_bg = 0
-    for r in bg_radii:
-        xs = np.clip(np.round(lcx + r * _FISH_COS[::6]).astype(int), 0, hw - 1)
-        ys = np.clip(np.round(lcy + r * _FISH_SIN[::6]).astype(int), 0, hh - 1)
-        dark_count += int(np.count_nonzero(hsv[ys, xs, 2] < 85))
-        total_bg += len(xs)
-    if total_bg == 0 or (dark_count / total_bg) < 0.42:
+    inner_radii = np.linspace(0.46 * R, 0.70 * R, 10)
+    bg_samples = [
+        rgb[
+            np.clip(np.round(lcy + r * _FISH_SIN[::6]).astype(int), 0, hh - 1),
+            np.clip(np.round(lcx + r * _FISH_COS[::6]).astype(int), 0, hw - 1),
+        ]
+        for r in inner_radii[::3]
+    ]
+    bg_stack = np.vstack(bg_samples)
+    dark_ratio = float(np.count_nonzero(np.max(bg_stack, axis=1) < 85.0)) / max(1, len(bg_stack))
+    if dark_ratio < 0.42:
         return (False, None, None)
+    med_in = np.median(bg_stack, axis=0)
 
-    # 2) Detect spinning needle on inner shaft (0.45R .. 0.70R) — ANY vivid color!
-    inner_radii = np.linspace(0.45 * R, 0.70 * R, 10)
+    # 2) Universal needle detection on inner shaft (0.46R .. 0.70R) — ANY color including white/pastel/dark!
+    is_digit_zone = np.zeros(360, dtype=bool)
+    is_digit_zone[72:109] = True  # bottom countdown digit '5' (white, low chroma)
     needle_score = np.zeros(360, dtype=np.int16)
-    s_need = max(75, int(sat_thresh) - 30)
     for r in inner_radii:
         xs = np.clip(np.round(lcx + r * _FISH_COS).astype(int), 0, hw - 1)
         ys = np.clip(np.round(lcy + r * _FISH_SIN).astype(int), 0, hh - 1)
-        needle_score += ((hsv[ys, xs, 1] >= s_need) & (hsv[ys, xs, 2] >= 85)).astype(np.int16)
+        pix = rgb[ys, xs]
+        d = np.sum(np.abs(pix - med_in), axis=1)
+        chroma = np.max(pix, axis=1) - np.min(pix, axis=1)
+        hit = (d >= 72.0) & (~(is_digit_zone & (chroma < 35.0)))
+        needle_score += hit.astype(np.int16)
 
     needle_runs = [
         (st, ln)
@@ -1930,25 +1939,30 @@ def detect_fishing_wheel(
     if not need_target:
         return (True, needle_angle, None)
 
-    # 3) Primary: strictly inward band (0.76R .. 0.86R) inside the thin teal ring ->
-    #    catches orange, lavender, dark blue, dark purple, neon purple, green, red!
-    band_v = np.zeros(360, dtype=np.float32)
-    band_s = np.zeros(360, dtype=np.float32)
-    for r in np.linspace(0.76 * R, 0.86 * R, 7):
+    # 3) Universal target arc detection via pure RGB distance from median ring color!
+    #    Any color that visibly differs from the rest of the ring stands out sharply.
+    ring_radii = np.linspace(0.76 * R, 0.90 * R, 9)
+    best_rgb = np.zeros((360, 3), dtype=np.float32)
+    best_d_dark = np.full(360, -1.0, dtype=np.float32)
+    for r in ring_radii:
         xs = np.clip(np.round(lcx + r * _FISH_COS).astype(int), 0, hw - 1)
         ys = np.clip(np.round(lcy + r * _FISH_SIN).astype(int), 0, hh - 1)
-        v = hsv[ys, xs, 2].astype(np.float32)
-        s = hsv[ys, xs, 1].astype(np.float32)
-        upd = v > band_v
-        band_v = np.where(upd, v, band_v)
-        band_s = np.where(upd, s, band_s)
+        pix = rgb[ys, xs]
+        dd = np.sum(np.abs(pix - med_in), axis=1)
+        upd = dd > best_d_dark
+        best_d_dark = np.where(upd, dd, best_d_dark)
+        best_rgb[upd] = pix[upd]
 
-    med_bv = float(np.median(band_v))
-    t_mask = (band_v >= max(75.0, med_bv + 35.0)) & (band_s >= 45.0)
+    med_ring = np.median(best_rgb, axis=0)
+    dist = np.sum(np.abs(best_rgb - med_ring), axis=1)
     if needle_angle is not None:
         na_int = int(round(needle_angle))
         for d in range(-12, 13):
-            t_mask[(na_int + d) % 360] = False
+            dist[(na_int + d) % 360] = 0.0
+
+    # Adaptive peak threshold (45% of peak difference, min 75) catches BOTH bright & dark target colors
+    thr = max(75.0, float(dist.max()) * 0.45)
+    t_mask = dist >= thr
 
     bridged = t_mask.copy()
     for a in range(360):
@@ -1960,38 +1974,6 @@ def detect_fishing_wheel(
         for (st, ln) in _find_circular_runs(bridged)
         if 12 <= ln <= 95
     ]
-
-    # Fallback: Outer ring Hue/Sat contrast (0.84R .. 1.02R) for ultra-thin 3px arcs
-    if not target_runs:
-        ring_radii = np.linspace(0.84 * R, 1.02 * R, 10)
-        best_s = np.zeros(360, dtype=np.float32)
-        best_h = np.zeros(360, dtype=np.float32)
-        best_v = np.zeros(360, dtype=np.float32)
-        for r in ring_radii:
-            xs = np.clip(np.round(lcx + r * _FISH_COS).astype(int), 0, hw - 1)
-            ys = np.clip(np.round(lcy + r * _FISH_SIN).astype(int), 0, hh - 1)
-            s = hsv[ys, xs, 1].astype(np.float32)
-            v = hsv[ys, xs, 2].astype(np.float32)
-            hh_val = hsv[ys, xs, 0].astype(np.float32)
-            upd = (v >= 65) & (s > best_s)
-            best_s = np.where(upd, s, best_s)
-            best_h = np.where(upd, hh_val, best_h)
-            best_v = np.where(upd, v, best_v)
-        valid = best_s >= 25.0
-        med_s = float(np.median(best_s[valid])) if bool(np.any(valid)) else 80.0
-        med_h = float(np.median(best_h[valid])) if bool(np.any(valid)) else 95.0
-        dh = np.minimum(np.abs(best_h - med_h), 180.0 - np.abs(best_h - med_h))
-        s_hi = max(115.0, med_s + 28.0)
-        t_mask2 = (best_v >= 70.0) & ((best_s >= s_hi) | ((best_s >= 75.0) & (dh >= 14.0)))
-        if needle_angle is not None:
-            na_int = int(round(needle_angle))
-            for d in range(-12, 13):
-                t_mask2[(na_int + d) % 360] = False
-        target_runs = [
-            (st, ln)
-            for (st, ln) in _find_circular_runs(t_mask2)
-            if 12 <= ln <= 95
-        ]
 
     target_arc: tuple[float, float] | None = None
     if target_runs:
