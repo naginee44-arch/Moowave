@@ -99,7 +99,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.1.11"
+APP_VERSION = "2.2.0"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 BREED_TO_BEEF = {
@@ -1979,7 +1979,7 @@ class FarmBotHUD:
 
         tk.Checkbutton(
             r2b,
-            text="พับ FiveM + บอทหลังอ่านเวลา (ครบเวลาปลุกมากดแล้วพับกลับ)",
+            text="พับ FiveM + บอทหลังอ่านเวลา (ปลุกก่อน 30 วิ มาจับสีปุ่ม + อ่านเวลาใหม่)",
             variable=self.auto_minimize_var,
             command=self._on_auto_minimize_toggle,
             bg="#111827",
@@ -2023,29 +2023,10 @@ class FarmBotHUD:
         ).pack(side="left")
 
         tk.Spinbox(r2c, from_=1, to=80, width=3, textvariable=self.hunger_thresh_var).pack(side="left", padx=(2, 2))
-        tk.Label(r2c, text="%", bg="#111827", fg="#f97316", font=("Segoe UI", 9)).pack(side="left", padx=(0, 10))
-
-        tk.Checkbutton(
-            r2c,
-            text="จัดการวัวอัตโนมัติ (A1 ครบ 10 / สลับพันธุ์ / ซื้อเพิ่ม)",
-            variable=self.auto_manage_cows_var,
-            command=self._save_config,
-            bg="#111827",
-            fg="#22d3ee",
-            selectcolor="#0f172a",
-            activebackground="#111827",
-            activeforeground="#22d3ee",
-            font=("Segoe UI", 9, "bold"),
-        ).pack(side="left")
-
-        tk.Label(r2c, text="PetFood≥", bg="#111827", fg="#fbbf24", font=("Segoe UI", 8)).pack(side="left", padx=(6, 2))
-        tk.Spinbox(r2c, from_=0, to=60, width=3, textvariable=self.min_pet_food_var).pack(side="left")
-
-        r2d = tk.Frame(self.drawer, bg="#111827")
-        r2d.pack(fill="x", pady=(0, 6))
+        tk.Label(r2c, text="%", bg="#111827", fg="#f97316", font=("Segoe UI", 9)).pack(side="left", padx=(0, 8))
 
         tk.Button(
-            r2d,
+            r2c,
             text="ตั้งจุดกระเป๋า (Search + ช่อง 1)",
             font=("Segoe UI", 8),
             bg="#1e293b",
@@ -2058,7 +2039,7 @@ class FarmBotHUD:
         ).pack(side="left", padx=(0, 6))
 
         tk.Button(
-            r2d,
+            r2c,
             text="ตั้งจุดปุ่มปิด (×)",
             font=("Segoe UI", 8),
             bg="#1e293b",
@@ -2071,7 +2052,7 @@ class FarmBotHUD:
         ).pack(side="left", padx=(0, 6))
 
         tk.Button(
-            r2d,
+            r2c,
             text="ทดสอบกินข้าว",
             font=("Segoe UI", 8),
             bg="#1e293b",
@@ -2081,83 +2062,19 @@ class FarmBotHUD:
             pady=2,
             cursor="hand2",
             command=self._test_eat_now,
-        ).pack(side="left", padx=(0, 6))
-
-        self.inv_cal_lbl = tk.Label(
-            r2d,
-            text="(ยังไม่ตั้งจุดกระเป๋า — ใช้ค่าเริ่มต้นจอ 1080p)",
-            font=("Segoe UI", 8),
-            bg="#111827",
-            fg="#94a3b8",
-        )
-        self.inv_cal_lbl.pack(side="left")
-
-        r2e = tk.Frame(self.drawer, bg="#111827")
-        r2e.pack(fill="x", pady=(0, 6))
-
-        tk.Checkbutton(
-            r2e,
-            text="ฝาก A1 เข้าท้ายรถตู้แดง (E)",
-            variable=self.auto_trunk_var,
-            command=self._save_config,
-            bg="#111827",
-            fg="#f472b6",
-            selectcolor="#0f172a",
-            activebackground="#111827",
-            activeforeground="#f472b6",
-            font=("Segoe UI", 9, "bold"),
-        ).pack(side="left")
-
-        tk.Label(r2e, text="รถ:", bg="#111827", fg="#e2e8f0", font=("Segoe UI", 8)).pack(side="left", padx=(6, 2))
-        tk.Spinbox(r2e, from_=1, to=5, width=2, textvariable=self.trunk_cars_var).pack(side="left", padx=(0, 6))
-
-        tk.Button(
-            r2e,
-            text="ตั้งจุดตู้แดง (3 จุด)",
-            font=("Segoe UI", 8),
-            bg="#1e293b",
-            fg="#f472b6",
-            relief="flat",
-            padx=7,
-            pady=2,
-            cursor="hand2",
-            command=self._calibrate_trunk_points,
-        ).pack(side="left", padx=(0, 6))
-
-        tk.Button(
-            r2e,
-            text="ทดสอบฝากท้ายรถ",
-            font=("Segoe UI", 8),
-            bg="#1e293b",
-            fg="#e2e8f0",
-            relief="flat",
-            padx=7,
-            pady=2,
-            cursor="hand2",
-            command=self._test_deposit_trunk_now,
         ).pack(side="left")
 
         r3 = tk.Frame(self.drawer, bg="#111827")
         r3.pack(fill="x", pady=(0, 6))
 
-        tk.Checkbutton(
+        self.inv_cal_lbl = tk.Label(
             r3,
-            text="ตั้งเวลาเอง:",
-            variable=self.timer_mode_var,
-            command=self._on_timer_toggle,
+            text="(ยังไม่ตั้งจุด — แนะนำกด 'ตั้งจุดกระเป๋า')",
+            font=("Segoe UI", 8),
             bg="#111827",
-            fg="#fbbf24",
-            selectcolor="#0f172a",
-            activebackground="#111827",
-            activeforeground="#fbbf24",
-            font=("Segoe UI", 9),
-        ).pack(side="left")
-
-        tk.Spinbox(r3, from_=0, to=60, width=3, textvariable=self.timer_min_var).pack(side="left", padx=(4, 2))
-        tk.Label(r3, text="น.", bg="#111827", fg="#e2e8f0", font=("Segoe UI", 9)).pack(side="left", padx=(0, 4))
-
-        tk.Spinbox(r3, from_=0, to=59, width=3, textvariable=self.timer_sec_var).pack(side="left", padx=(0, 2))
-        tk.Label(r3, text="วิ", bg="#111827", fg="#e2e8f0", font=("Segoe UI", 9)).pack(side="left", padx=(0, 6))
+            fg="#94a3b8",
+        )
+        self.inv_cal_lbl.pack(side="left")
 
         tk.Button(
             r3,
@@ -3875,23 +3792,6 @@ class FarmBotHUD:
                             self.last_ocr_attempt = 0.0
                         if self.stop_event.wait(0.95):
                             break
-                        _sh, parsed_start = self._detect_farm_panel_state()
-                    # Only buy/place cows on startup when farm is completely empty (0/5)
-                    if parsed_start is not None and parsed_start[0] == 0:
-                        if self.auto_manage_cows_var.get():
-                            self._manage_cows_if_needed(target_hwnd, centers, box_h, force=True)
-                            if self.stop_event.is_set() or not self.running:
-                                break
-                            self.stop_event.wait(0.6)
-                            continue
-                        else:
-                            # Even if full inventory cow manager is off, buy Charolais on empty 0/5 farm startup
-                            self._set_status("คอกว่าง 0/5 ตอนเริ่มบอท -> กำลังซื้อ Charolais ให้ 5 ตัว...", "#4ade80")
-                            self._select_breed_and_place(target_hwnd, "Charolais", parsed_start[1], is_shrunk=True)
-                            self.next_timer_ts = 0.0
-                            self.last_ocr_attempt = 0.0
-                            self.stop_event.wait(0.6)
-                            continue
 
                 # Sample all 5 buttons FIRST (1ms) — if ANY button changed color while screen is open,
                 # click IMMEDIATELY without letting inventory/menu-closed checks delay or block it!
@@ -4205,14 +4105,10 @@ class FarmBotHUD:
                 self.hunger_thresh_var.set(int(data["hunger_thresh"]))
             if "hunger_x" in data and "hunger_y" in data:
                 self.hunger_overlay.set_geometry(int(data["hunger_x"]), int(data["hunger_y"]))
-            if "auto_manage_cows" in data:
-                self.auto_manage_cows_var.set(bool(data["auto_manage_cows"]))
-            if "min_pet_food" in data:
-                self.min_pet_food_var.set(int(data["min_pet_food"]))
-            if "auto_trunk" in data:
-                self.auto_trunk_var.set(bool(data["auto_trunk"]))
-            if "trunk_cars" in data:
-                self.trunk_cars_var.set(int(data["trunk_cars"]))
+            # Keep removed advanced features disabled even if present in older config.json
+            self.auto_manage_cows_var.set(False)
+            self.auto_trunk_var.set(False)
+            self.timer_mode_var.set(False)
             if "trunk_car1_x" in data and "trunk_car1_y" in data:
                 self.trunk_car1_pos = (int(data["trunk_car1_x"]), int(data["trunk_car1_y"]))
             if "trunk_left_x" in data and "trunk_left_y" in data:
@@ -4246,12 +4142,7 @@ class FarmBotHUD:
             if data.get("trunk_right_rel") and len(data["trunk_right_rel"]) == 2:
                 self.trunk_right_rel = tuple(float(v) for v in data["trunk_right_rel"])  # type: ignore[assignment]
             self._update_inv_cal_label()
-            if "timer_mode" in data:
-                self.timer_mode_var.set(bool(data["timer_mode"]))
-            if "timer_min" in data:
-                self.timer_min_var.set(int(data["timer_min"]))
-            if "timer_sec" in data:
-                self.timer_sec_var.set(int(data["timer_sec"]))
+            self.timer_mode_var.set(False)
             if "base_colors" in data:
                 self.base_colors = [tuple(c) for c in data["base_colors"]]
         except Exception:
