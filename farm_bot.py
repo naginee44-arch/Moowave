@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.3"
+APP_VERSION = "2.5.4"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -1952,7 +1952,7 @@ def detect_fishing_wheel(
         pix = rgb[ys, xs]
         d = np.sum(np.abs(pix - med_in), axis=1)
         chroma = np.max(pix, axis=1) - np.min(pix, axis=1)
-        is_needle_px = ((d >= 36.0) & (chroma >= 16.0)) | (d >= 68.0)
+        is_needle_px = ((d >= 26.0) & (chroma >= 14.0)) | (d >= 64.0)
         needle_score += is_needle_px.astype(np.int16)
 
     needle_runs = [
@@ -1978,11 +1978,11 @@ def detect_fishing_wheel(
         for r in np.linspace(0.64 * R, 1.12 * R, 12):
             xs = np.clip(np.round(lcx + r * _FISH_COS).astype(int), 0, hw - 1)
             ys = np.clip(np.round(lcy + r * _FISH_SIN).astype(int), 0, hh - 1)
-            hit_m = diff_map[ys, xs] >= 26.0
+            hit_m = diff_map[ys, xs] >= 18.0
             motion_score += hit_m.astype(np.int16)
         m_runs = [
             (st, ln)
-            for (st, ln) in _find_circular_runs(motion_score >= 4)
+            for (st, ln) in _find_circular_runs(motion_score >= 3)
             if 2 <= ln <= 28
         ]
         if m_runs:
@@ -2025,11 +2025,13 @@ def detect_fishing_wheel(
     ring_radii = np.linspace(0.78 * R, 1.04 * R, 14)
     best_rgb = np.zeros((360, 3), dtype=np.float32)
     best_d_dark = np.full(360, -1.0, dtype=np.float32)
+    thick_count = np.zeros(360, dtype=np.int16)
     for r in ring_radii:
         xs = np.clip(np.round(lcx + r * _FISH_COS).astype(int), 0, hw - 1)
         ys = np.clip(np.round(lcy + r * _FISH_SIN).astype(int), 0, hh - 1)
         pix = rgb[ys, xs]
         dd = np.sum(np.abs(pix - med_in), axis=1)
+        thick_count += (dd >= 65.0).astype(np.int16)
         upd = dd > best_d_dark
         best_d_dark = np.where(upd, dd, best_d_dark)
         best_rgb[upd] = pix[upd]
@@ -2060,6 +2062,22 @@ def detect_fishing_wheel(
         for (st, ln) in _find_circular_runs(bridged)
         if 12 <= ln <= 95
     ]
+
+    # Geometric thickness fallback: even if the target arc is muted slate-blue (almost the
+    # same RGB as the thin teal ring!), it is 2x thicker radially -> thick_count >= med + 2!
+    if not target_runs:
+        tc = thick_count.copy()
+        if needle_angle is not None:
+            na_int = int(round(needle_angle))
+            for d in range(-12, 13):
+                tc[(na_int + d) % 360] = 0
+        med_tc = float(np.median(tc))
+        t_thick = tc >= max(4, int(round(med_tc)) + 2)
+        target_runs = [
+            (st, ln)
+            for (st, ln) in _find_circular_runs(t_thick)
+            if 12 <= ln <= 95
+        ]
 
     target_arc: tuple[float, float] | None = None
     if target_runs:
