@@ -99,7 +99,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.1.8"
+APP_VERSION = "2.1.9"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 BREED_TO_BEEF = {
@@ -3073,11 +3073,11 @@ class FarmBotHUD:
                 continue
 
             found_any = True
-            self._set_status(f"เจอ '{query}' -> ดับเบิลคลิกกินข้าว...", "#f97316")
+            self._set_status(f"เจอ '{query}' -> ดับเบิลคลิกกินข้าว (รอหลอดหิวเพิ่ม)...", "#f97316")
             double_click_at(slot1_pos[0], slot1_pos[1], rest_pos=(slot1_pos[0] + 120, slot1_pos[1]))
 
-            # Poll hunger up to 3.2s so we finish as soon as hunger rises
-            deadline = time.time() + 3.2
+            # FiveM eating progress bar takes ~4-5s before hunger updates; poll up to 6.5s and stop immediately once hunger rises!
+            deadline = time.time() + 6.5
             if _wait(1.0):
                 break
             while time.time() < deadline and not _is_aborted():
@@ -3091,18 +3091,18 @@ class FarmBotHUD:
                     if rose:
                         ate = True
                         self.last_eat_ts = time.time()
-                        self._set_status(f"กิน '{query}' สำเร็จ! (หิว {after_hunger}%)", "#4ade80")
+                        self._set_status(f"กิน '{query}' สำเร็จ! (หิว {after_hunger}%) -> ปิดกระเป๋าทันที", "#4ade80")
                         break
-                if _wait(0.55):
+                if _wait(0.45):
                     break
 
             if ate:
                 break
-            # If Hunger box wasn't calibrated during manual test, a real found item was double-clicked -> done
-            if before_hunger is None:
+            # If eating auto-closed inventory (game accepted the eat) or Hunger box wasn't calibrated during manual test -> done!
+            if before_hunger is None or not self._is_inventory_open(fivem_hwnd):
                 ate = True
                 self.last_eat_ts = time.time()
-                self._set_status(f"ดับเบิลคลิกกิน '{query}' แล้ว!", "#4ade80")
+                self._set_status(f"กิน '{query}' แล้ว -> หยุดค้นหาและกลับเมนูเลี้ยงสัตว์", "#4ade80")
                 break
 
         if not ate:
