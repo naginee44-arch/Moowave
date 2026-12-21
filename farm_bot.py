@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.1"
+APP_VERSION = "2.5.2"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -1939,19 +1939,18 @@ def detect_fishing_wheel(
         return (False, None, None, None)
     med_in = np.median(bg_stack, axis=0)
 
-    # 2) Universal needle detection on inner shaft (0.46R .. 0.70R)
-    is_digit_zone = np.zeros(360, dtype=bool)
-    is_digit_zone[72:109] = True  # bottom countdown digit '5..0' (white, low chroma)
+    # 2) Universal needle detection on 0.62R .. 0.80R (COMPLETELY outside 'SPACE' and
+    #    completely below the '5..0' countdown digit so 5->4->3 never fakes needle=90 deg!)
+    needle_radii = np.linspace(0.62 * R, 0.80 * R, 9)
     needle_score = np.zeros(360, dtype=np.int16)
-    for r in inner_radii:
+    for r in needle_radii:
         xs = np.clip(np.round(lcx + r * _FISH_COS).astype(int), 0, hw - 1)
         ys = np.clip(np.round(lcy + r * _FISH_SIN).astype(int), 0, hh - 1)
         pix = rgb[ys, xs]
         d = np.sum(np.abs(pix - med_in), axis=1)
         chroma = np.max(pix, axis=1) - np.min(pix, axis=1)
         is_needle_px = ((d >= 36.0) & (chroma >= 16.0)) | (d >= 68.0)
-        hit = is_needle_px & (~(is_digit_zone & (chroma < 35.0)))
-        needle_score += hit.astype(np.int16)
+        needle_score += is_needle_px.astype(np.int16)
 
     needle_runs = [
         (st, ln)
@@ -1969,16 +1968,14 @@ def detect_fishing_wheel(
         needle_angle = (best[0] + (best[1] - 1) / 2.0) % 360.0
 
     # 2b) Frame-diff motion fallback for ultra-dark charcoal/maroon/black needles!
-    #     Even a near-black needle creates a sharp moving shadow across the ring & tip.
+    #     Samples 0.64R .. 1.12R (stays completely clear of the 5..0 countdown digit!).
     if needle_angle is None and prev_rgb is not None and prev_rgb.shape == rgb.shape:
         diff_map = np.sum(np.abs(rgb - prev_rgb), axis=2)
         motion_score = np.zeros(360, dtype=np.int16)
-        for r in np.linspace(0.50 * R, 1.12 * R, 14):
+        for r in np.linspace(0.64 * R, 1.12 * R, 12):
             xs = np.clip(np.round(lcx + r * _FISH_COS).astype(int), 0, hw - 1)
             ys = np.clip(np.round(lcy + r * _FISH_SIN).astype(int), 0, hh - 1)
             hit_m = diff_map[ys, xs] >= 26.0
-            if r < 0.72 * R:
-                hit_m = hit_m & (~is_digit_zone)
             motion_score += hit_m.astype(np.int16)
         m_runs = [
             (st, ln)
@@ -2042,10 +2039,13 @@ def detect_fishing_wheel(
             dist[(na_int + d) % 360] = 0.0
 
     # Cap threshold at 120 and use 94th percentile (not max!) so a stray bright pixel outside
-    # the wheel can NEVER hide a very dark target arc (dark navy, dark red, dark purple, dark green).
+    # the wheel can NEVER hide a very dark target arc.
+    # CRITICAL: Exclude the two ~8-deg pitch-black gap borders before/after the colored bar
+    # (max_channel < 55) so arc_start is the EXACT start of the colored bar, never 8 deg early!
     p94 = float(np.percentile(dist, 94))
     thr = min(120.0, max(52.0, p94 * 0.55))
-    t_mask = dist >= thr
+    not_black_gap = np.max(best_rgb, axis=1) >= 58.0
+    t_mask = (dist >= thr) & not_black_gap
 
     bridged = t_mask.copy()
     for a in range(360):
