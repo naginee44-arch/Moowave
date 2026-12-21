@@ -99,7 +99,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.2.1"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 BREED_TO_BEEF = {
@@ -321,7 +321,7 @@ def set_click_through(window: tk.Toplevel, enabled: bool):
 def sample_button_color(x: int, y: int) -> tuple[int, int, int]:
     """
     Sample 7 pixels around (x, y) and take median per channel.
-    Ignores white button text and reads the real button background color.
+    Uses a single BitBlt screenshot (~3ms) when Pillow/numpy is available instead of 7 slow DWM GetPixel calls.
     """
     offsets = [
         (-22, 0),
@@ -332,6 +332,22 @@ def sample_button_color(x: int, y: int) -> tuple[int, int, int]:
         (11, 0),
         (22, 0),
     ]
+    if HAS_CV2 and ImageGrab is not None and np is not None:
+        try:
+            x0, y0 = int(x - 24), int(y - 7)
+            shot = ImageGrab.grab(bbox=(x0, y0, x0 + 49, y0 + 15), all_screens=True)
+            arr = np.array(shot)
+            rs = [int(arr[7 + dy, 24 + dx, 0]) for dx, dy in offsets]
+            gs = [int(arr[7 + dy, 24 + dx, 1]) for dx, dy in offsets]
+            bs = [int(arr[7 + dy, 24 + dx, 2]) for dx, dy in offsets]
+            return (
+                int(statistics.median(rs)),
+                int(statistics.median(gs)),
+                int(statistics.median(bs)),
+            )
+        except Exception:
+            pass
+
     hdc = user32.GetDC(0)
     rs, gs, bs = [], [], []
     try:
@@ -352,6 +368,63 @@ def sample_button_color(x: int, y: int) -> tuple[int, int, int]:
         int(statistics.median(gs)),
         int(statistics.median(bs)),
     )
+
+
+def sample_buttons_and_footer_fast(
+    centers: list[tuple[int, int]],
+    box_h: int,
+) -> tuple[list[tuple[int, int, int]], list[tuple[int, int, int]]]:
+    """
+    Grab ONE single BitBlt strip covering all 5 buttons AND the footer bar below them (~5ms total!)
+    instead of 70 slow Windows DWM GetPixel calls (~1,000ms).
+    Returns (button_samples, footer_samples).
+    """
+    if not centers:
+        return [], []
+    below_y_offset = int(box_h * 0.75) + 4
+    offsets = [(-22, 0), (-11, 0), (0, -5), (0, 0), (0, 5), (11, 0), (22, 0)]
+    if HAS_CV2 and ImageGrab is not None and np is not None:
+        try:
+            min_x = min(cx for cx, _cy in centers) - 24
+            max_x = max(cx for cx, _cy in centers) + 25
+            min_y = min(cy for _cx, cy in centers) - 7
+            max_y = max(cy for _cx, cy in centers) + below_y_offset + 8
+            shot = ImageGrab.grab(bbox=(int(min_x), int(min_y), int(max_x), int(max_y)), all_screens=True)
+            arr = np.array(shot)
+            hh, hw = arr.shape[:2]
+            btn_samples: list[tuple[int, int, int]] = []
+            ftr_samples: list[tuple[int, int, int]] = []
+            for cx, cy in centers:
+                rs, gs, bs = [], [], []
+                for dx, dy in offsets:
+                    px = int(cx + dx - min_x)
+                    py = int(cy + dy - min_y)
+                    if 0 <= px < hw and 0 <= py < hh:
+                        rs.append(int(arr[py, px, 0]))
+                        gs.append(int(arr[py, px, 1]))
+                        bs.append(int(arr[py, px, 2]))
+                btn_samples.append(
+                    (int(statistics.median(rs)), int(statistics.median(gs)), int(statistics.median(bs)))
+                    if rs else (0, 0, 0)
+                )
+                frs, fgs, fbs = [], [], []
+                for dx, dy in offsets:
+                    px = int(cx + dx - min_x)
+                    py = int(cy + below_y_offset + dy - min_y)
+                    if 0 <= px < hw and 0 <= py < hh:
+                        frs.append(int(arr[py, px, 0]))
+                        fgs.append(int(arr[py, px, 1]))
+                        fbs.append(int(arr[py, px, 2]))
+                ftr_samples.append(
+                    (int(statistics.median(frs)), int(statistics.median(fgs)), int(statistics.median(fbs)))
+                    if frs else (0, 0, 0)
+                )
+            return btn_samples, ftr_samples
+        except Exception:
+            pass
+    btn_s = [sample_button_color(cx, cy) for cx, cy in centers]
+    ftr_s = [sample_button_color(cx, cy + below_y_offset) for cx, cy in centers]
+    return btn_s, ftr_s
 
 
 def click_at(x: int, y: int, rest_pos: tuple[int, int] | None = None):
@@ -663,6 +736,7 @@ def is_farm_menu_closed(
     centers: list[tuple[int, int]],
     samples: list[tuple[int, int, int]],
     box_h: int,
+    footer_samples: list[tuple[int, int, int]] | None = None,
 ) -> bool:
     """
     Detect whether the dark Wavevy Farm panel is closed (e.g. showing snowy ground).
@@ -682,14 +756,15 @@ def is_farm_menu_closed(
 
     # 2) Check the dark panel footer bar right below the button row (~box_h*0.75 below center)
     # When the Farm menu is open, this bar is always very dark navy (brightness < 45, blue-tinted, never green grass/brown).
-    below_y_offset = int(box_h * 0.75) + 4
+    if footer_samples is None:
+        below_y_offset = int(box_h * 0.75) + 4
+        footer_samples = [sample_button_color(cx, cy + below_y_offset) for cx, cy in centers]
     not_dark_footer = 0
-    for cx, cy in centers:
-        r, g, b = sample_button_color(cx, cy + below_y_offset)
+    for r, g, b in footer_samples:
         bright = (r + g + b) / 3.0
         if bright > 50 or g > b + 6 or r > b + 10:
             not_dark_footer += 1
-    if len(centers) >= 3 and not_dark_footer >= len(centers) - 1:
+    if len(footer_samples) >= 3 and not_dark_footer >= len(footer_samples) - 1:
         return True
 
     return False
@@ -887,11 +962,69 @@ def parse_hunger_value(ocr_text: str) -> int | None:
 def read_hunger_arc_percent(x: int, y: int, w: int, h: int) -> int | None:
     """
     Measure hunger % (0..100) directly from the circular blue progress ring
-    around the white food icon inside (x, y, w, h). Fast (~3ms) and reliable
-    even when tiny HUD digits cannot be read by Windows OCR.
+    around the white food icon inside (x, y, w, h).
+    Uses a single BitBlt screenshot (~2ms!) instead of ~500 slow DWM GetPixel calls.
     """
     if w < 30 or h < 30:
         return None
+    if HAS_CV2 and ImageGrab is not None and np is not None:
+        try:
+            ix, iy, iw, ih = int(x), int(y), int(w), int(h)
+            shot = ImageGrab.grab(bbox=(ix, iy, ix + iw, iy + ih), all_screens=True)
+            arr = np.array(shot)
+            hh, hw = arr.shape[:2]
+            # 1) Dark HUD circle centroid (brightness < 45) — immune to white snow outside the circle
+            sub = arr[4:max(5, int(ih * 0.82)), 4:max(5, iw - 4)].astype(np.int32)
+            dark_mask = ((sub[:, :, 0] + sub[:, :, 1] + sub[:, :, 2]) < 135)
+            ys_d, xs_d = np.where(dark_mask)
+            if len(xs_d) < 40:
+                return None
+            cx = float(np.mean(xs_d)) + 4.0
+            cy = float(np.mean(ys_d)) + 4.0
+
+            # 1.5) Refine center using white rice-bowl icon strictly within 11px of dark center
+            rx0, rx1 = max(0, int(round(cx - 11))), min(hw, int(round(cx + 12)))
+            ry0, ry1 = max(0, int(round(cy - 11))), min(hh, int(round(cy + 12)))
+            patch = arr[ry0:ry1, rx0:rx1]
+            w_mask = (patch[:, :, 0] > 195) & (patch[:, :, 1] > 195) & (patch[:, :, 2] > 195)
+            ys_w, xs_w = np.where(w_mask)
+            if len(xs_w) < 6:
+                return None
+            cx = float(np.mean(xs_w)) + rx0
+            cy = float(np.mean(ys_w)) + ry0
+
+            # Verify dark circular HUD interior around icon
+            dark_ring = 0
+            total_ring = 0
+            for deg in range(0, 360, 30):
+                rad = math.radians(deg)
+                px = int(round(cx + 10 * math.sin(rad)))
+                py = int(round(cy - 10 * math.cos(rad)))
+                if 0 <= px < hw and 0 <= py < hh:
+                    total_ring += 1
+                    r, g, b = int(arr[py, px, 0]), int(arr[py, px, 1]), int(arr[py, px, 2])
+                    if ((r + g + b) / 3.0) < 60:
+                        dark_ring += 1
+            if total_ring < 6 or (dark_ring / total_ring) < 0.55:
+                return None
+
+            # 2) Polar scan across 100 bins at radii 13..19
+            filled = 0
+            for b_idx in range(100):
+                rad = math.radians(b_idx * 3.6)
+                sin_r = math.sin(rad)
+                cos_r = math.cos(rad)
+                for rad_px in (13, 15, 17, 19):
+                    px = int(round(cx + rad_px * sin_r))
+                    py = int(round(cy - rad_px * cos_r))
+                    if 0 <= px < hw and 0 <= py < hh:
+                        r, g, b = int(arr[py, px, 0]), int(arr[py, px, 1]), int(arr[py, px, 2])
+                        if b > 140 and r < 95 and (b - r) > 75:
+                            filled += 1
+                            break
+            return max(0, filled - 2)
+        except Exception:
+            pass
     hdc = user32.GetDC(0)
     try:
         # 1) Locate the dark HUD circle centroid first (brightness < 45) so bright white snow
@@ -2804,31 +2937,46 @@ class FarmBotHUD:
     # -----------------------------------------------------------------------
     # Smart Inventory: Auto-Eat (T) & Cow Manager (A1 Beef / Breeds / Buy)
     # -----------------------------------------------------------------------
-    def _is_inventory_open(self, fivem_hwnd) -> bool:
+    def _is_inventory_open(self, fivem_hwnd, allow_ocr: bool = True) -> bool:
         """
         Check whether WAVEVY INVENTORY is currently open on screen:
-        1) Fast 1ms pixel check for the glowing cyan 'ALL' tab pill directly at (slot1_x, search_y)
-        2) Fallback OCR check on the top tab bar (requiring >=1 match, handling 'FOOO' for 'FOOD').
+        1) Fast ~2ms BitBlt pixel check for the glowing cyan 'ALL' tab pill directly at (slot1_x, search_y)
+        2) Optional OCR fallback on top tab bar (skipped during background guard so _bot_loop never stalls!).
         """
         search_pos, slot1_pos, _slot_dx, _use_btn_dy = self._get_inv_coords(fivem_hwnd)
-        # 1) Fast cyan-pill check at (slot1_pos[0], search_pos[1])
-        hdc = user32.GetDC(0)
-        cyan_hits = 0
-        try:
-            for dy in range(-12, 13, 3):
-                for dx in range(-45, 46, 4):
-                    cref = gdi32.GetPixel(hdc, int(slot1_pos[0] + dx), int(search_pos[1] + dy))
-                    if cref == -1 or cref == 0xFFFFFFFF:
-                        continue
-                    r = cref & 0xFF
-                    g = (cref >> 8) & 0xFF
-                    b = (cref >> 16) & 0xFF
-                    if b > 165 and g > 125 and r < 90:
-                        cyan_hits += 1
-        finally:
-            user32.ReleaseDC(0, hdc)
-        if cyan_hits >= 15:
-            return True
+        # 1) Fast cyan-pill check at (slot1_pos[0], search_pos[1]) via single BitBlt (~2ms)
+        if HAS_CV2 and ImageGrab is not None and np is not None:
+            try:
+                x0 = max(0, int(slot1_pos[0] - 46))
+                y0 = max(0, int(search_pos[1] - 14))
+                shot = ImageGrab.grab(bbox=(x0, y0, x0 + 93, y0 + 29), all_screens=True)
+                arr = np.array(shot)
+                cyan_mask = (arr[:, :, 2] > 165) & (arr[:, :, 1] > 125) & (arr[:, :, 0] < 90)
+                if int(np.count_nonzero(cyan_mask)) >= 120:
+                    return True
+            except Exception:
+                pass
+        else:
+            hdc = user32.GetDC(0)
+            cyan_hits = 0
+            try:
+                for dy in range(-12, 13, 3):
+                    for dx in range(-45, 46, 4):
+                        cref = gdi32.GetPixel(hdc, int(slot1_pos[0] + dx), int(search_pos[1] + dy))
+                        if cref == -1 or cref == 0xFFFFFFFF:
+                            continue
+                        r = cref & 0xFF
+                        g = (cref >> 8) & 0xFF
+                        b = (cref >> 16) & 0xFF
+                        if b > 165 and g > 125 and r < 90:
+                            cyan_hits += 1
+            finally:
+                user32.ReleaseDC(0, hdc)
+            if cyan_hits >= 15:
+                return True
+
+        if not allow_ocr:
+            return False
 
         # 2) Fallback OCR on top category bar
         rx = max(0, search_pos[0] - 540)
@@ -2849,7 +2997,7 @@ class FarmBotHUD:
         if not force and (now - self.last_inv_guard_ts) < 15.0:
             return False
         self.last_inv_guard_ts = now
-        if self._is_inventory_open(fivem_hwnd):
+        if self._is_inventory_open(fivem_hwnd, allow_ocr=force):
             self._set_status("พบกระเป๋าเปิดค้างอยู่ -> ปิดกระเป๋า (ESC) แล้วเปิดเมนู H ให้แล้ว!", "#fbbf24")
             focus_window(fivem_hwnd)
             time.sleep(0.1)
@@ -3793,9 +3941,8 @@ class FarmBotHUD:
                         if self.stop_event.wait(0.95):
                             break
 
-                # Sample all 5 buttons FIRST (1ms) — if ANY button changed color while screen is open,
-                # click IMMEDIATELY without letting inventory/menu-closed checks delay or block it!
-                samples = [sample_button_color(x, y) for (x, y) in centers]
+                # Sample all 5 buttons + footer in ONE single ~5ms BitBlt grab (200x faster than 70 GDI GetPixel calls!)
+                samples, footer_samples = sample_buttons_and_footer_fast(centers, box_h)
 
                 # --- 1) PRIORITY #1: Instant Button Color Detection (เปิดจออยู่ + สีปุ่มเปลี่ยน -> กดทันที!) ---
                 any_color_ready = False
@@ -3834,7 +3981,7 @@ class FarmBotHUD:
 
                     if to_click and not self.stop_event.is_set():
                         # Guard: don't click if Farm menu is actually closed (e.g. bright ground/grass)
-                        if not is_farm_menu_closed(centers, samples, box_h):
+                        if not is_farm_menu_closed(centers, samples, box_h, footer_samples=footer_samples):
                             self.closed_streak = 0
                             click_all_and_restore(
                                 [pt for (_i, pt, _lb, _col) in to_click],
@@ -3887,7 +4034,7 @@ class FarmBotHUD:
                     self.stop_event.wait(0.4)
                     continue
 
-                if is_farm_menu_closed(centers, samples, box_h):
+                if is_farm_menu_closed(centers, samples, box_h, footer_samples=footer_samples):
                     self.closed_streak += 1
                     for i in range(len(samples)):
                         self.root.after(
