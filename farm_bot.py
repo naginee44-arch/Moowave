@@ -99,7 +99,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.1.5"
+APP_VERSION = "2.1.6"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 BREED_TO_BEEF = {
@@ -1651,6 +1651,7 @@ class FarmBotHUD:
         self.auto_ocr_var = tk.BooleanVar(value=True)
         self.auto_open_h_var = tk.BooleanVar(value=True)
         self.auto_minimize_var = tk.BooleanVar(value=False)
+        self.stop_after_harvest_var = tk.BooleanVar(value=False)
         self.auto_eat_var = tk.BooleanVar(value=False)
         self.hunger_thresh_var = tk.IntVar(value=10)
         self.auto_manage_cows_var = tk.BooleanVar(value=False)
@@ -1674,6 +1675,7 @@ class FarmBotHUD:
         self.last_ocr_sync_ts = 0.0
         self._startup_menu_checked = False
         self._manual_action_active = False
+        self._harvested_this_run = False
         self.all_trunks_full = False
         self.last_fivem_hwnd = 0
         self._log_lines: list[str] = ["พร้อมทำงาน (คีย์ลัด เริ่ม/หยุด: ปุ่ม End)"]
@@ -1958,6 +1960,22 @@ class FarmBotHUD:
             selectcolor="#0f172a",
             activebackground="#111827",
             activeforeground="#a78bfa",
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="left")
+
+        r2b2 = tk.Frame(self.drawer, bg="#111827")
+        r2b2.pack(fill="x", pady=(0, 6))
+
+        tk.Checkbutton(
+            r2b2,
+            text="หยุดบอทหลังเก็บผลผลิตครบ 1 รอบ (คอกว่าง 0/5 ให้ไปเก็บของ/ซื้ออาหารเอง แล้วค่อยเริ่มใหม่)",
+            variable=self.stop_after_harvest_var,
+            command=self._save_config,
+            bg="#111827",
+            fg="#4ade80",
+            selectcolor="#0f172a",
+            activebackground="#111827",
+            activeforeground="#4ade80",
             font=("Segoe UI", 9, "bold"),
         ).pack(side="left")
 
@@ -2820,6 +2838,7 @@ class FarmBotHUD:
         self._minimized_for_cycle = False
         self._startup_menu_checked = False
         self._manual_action_active = False
+        self._harvested_this_run = False
         self.all_trunks_full = False
 
         if self.timer_mode_var.get():
@@ -3491,6 +3510,35 @@ class FarmBotHUD:
         self.root.after(150, lambda m=msg: messagebox.showinfo(f"{APP_NAME} — ครบโควต้าแล้ว!", m))
         return True
 
+    def _check_stop_after_harvest(self, fivem_hwnd) -> bool:
+        """
+        When 'หยุดบอทหลังเก็บผลผลิตครบ 1 รอบ' is enabled and at least one animal was harvested
+        during this run, stop the bot + beep + popup as soon as the farm becomes empty (0/5).
+        """
+        if not self.stop_after_harvest_var.get() or not self._harvested_this_run:
+            return False
+        is_shrunk, parsed_cnt = self._detect_farm_panel_state()
+        is_empty = is_shrunk or (parsed_cnt is not None and parsed_cnt[0] == 0)
+        if not is_empty:
+            return False
+        max_slots = parsed_cnt[1] if parsed_cnt is not None else int(self.num_slots_var.get())
+        try:
+            winsound.MessageBeep(winsound.MB_ICONASTERISK)
+        except Exception:
+            pass
+        msg = (
+            f"เก็บผลผลิตครบ 1 รอบแล้ว! (คอกว่าง 0/{max_slots})\n\n"
+            f"บอทหยุดทำงานให้แล้ว ไปจัดการเก็บของใส่รถ / ซื้ออาหารสัตว์ให้เรียบร้อย\n"
+            f"แล้วค่อยกด ▶ เริ่มบอท ใหม่ได้เลยครับ!"
+        )
+        self._set_status(
+            f"เก็บผลผลิตครบ 1 รอบแล้ว (0/{max_slots}) — หยุดบอทให้ไปจัดการของเองได้เลย!",
+            "#4ade80",
+        )
+        self.root.after(0, self.stop_bot)
+        self.root.after(150, lambda m=msg: messagebox.showinfo(f"{APP_NAME} — เก็บผลผลิตครบ 1 รอบแล้ว!", m))
+        return True
+
     def _wake_feed_and_minimize(
         self,
         centers: list[tuple[int, int]],
@@ -3553,15 +3601,17 @@ class FarmBotHUD:
         wait_deadline = time.time() + 3.0
         while time.time() < wait_deadline and not self.stop_event.is_set():
             cur_samples = [sample_button_color(x, y) for (x, y) in centers]
-            any_ready = any(
+            classified_wake = [
                 classify_button(
                     rgb,
                     self.base_colors[i] if i < len(self.base_colors) else (28, 35, 48),
                     sens,
-                )[1]
+                )
                 for i, rgb in enumerate(cur_samples)
-            )
-            if any_ready:
+            ]
+            if any(lb in ("เก็บเกี่ยว", "เก็บซาก") for (lb, _sc, _col) in classified_wake):
+                self._harvested_this_run = True
+            if any(sc for (_lb, sc, _col) in classified_wake):
                 break
             if self.stop_event.wait(0.3):
                 return
@@ -3598,6 +3648,12 @@ class FarmBotHUD:
 
         self.click_count += len(centers)
         self.last_click_times = [time.time()] * len(centers)
+
+        # If 'stop after 1 harvest round' is enabled and farm is now empty (0/5), stop immediately (don't re-minimize!)
+        if self.stop_after_harvest_var.get() and self._harvested_this_run:
+            if not self.stop_event.wait(0.8):
+                if self._check_stop_after_harvest(fivem_hwnd):
+                    return
 
         # Check hunger & auto-eat while FiveM is awake
         if self.auto_eat_var.get():
@@ -3866,9 +3922,15 @@ class FarmBotHUD:
                                 self.last_ocr_sync_ts = 0.0
                                 self.next_timer_ts = 0.0
                                 self.last_ocr_attempt = time.time() - 2.0
-                            if self.auto_manage_cows_var.get() and any(lb == "เก็บเกี่ยว" for (_i, _pt, lb, _col) in to_click):
-                                if not self.stop_event.wait(1.0):
-                                    self._manage_cows_if_needed(target_hwnd, centers, box_h, force=True)
+                            if any(lb in ("เก็บเกี่ยว", "เก็บซาก") for (_i, _pt, lb, _col) in to_click):
+                                self._harvested_this_run = True
+                                if self.stop_after_harvest_var.get():
+                                    if not self.stop_event.wait(0.85):
+                                        if self._check_stop_after_harvest(target_hwnd):
+                                            break
+                                elif self.auto_manage_cows_var.get():
+                                    if not self.stop_event.wait(1.0):
+                                        self._manage_cows_if_needed(target_hwnd, centers, box_h, force=True)
                             self.stop_event.wait(0.18)
                             continue
 
@@ -3920,12 +3982,15 @@ class FarmBotHUD:
                     self.stop_event.wait(0.5)
                     continue
 
-                # --- 2) Smart Auto-Eat & Smart Cow Manager checks ---
+                # --- 2) Smart Auto-Eat, Stop-After-Harvest & Smart Cow Manager checks ---
+                if self.stop_after_harvest_var.get() and self._harvested_this_run:
+                    if self._check_stop_after_harvest(target_hwnd):
+                        break
                 if self.auto_eat_var.get():
                     self._check_hunger_and_eat(target_hwnd, centers, box_h)
                     if self.stop_event.is_set():
                         break
-                if self.auto_manage_cows_var.get():
+                if self.auto_manage_cows_var.get() and not (self.stop_after_harvest_var.get() and self._harvested_this_run):
                     if self._manage_cows_if_needed(target_hwnd, centers, box_h):
                         if self.stop_event.is_set() or not self.running:
                             break
@@ -4010,6 +4075,7 @@ class FarmBotHUD:
             "auto_ocr": bool(self.auto_ocr_var.get()),
             "auto_open_h": bool(self.auto_open_h_var.get()),
             "auto_minimize": bool(self.auto_minimize_var.get()),
+            "stop_after_harvest": bool(self.stop_after_harvest_var.get()),
             "auto_eat": bool(self.auto_eat_var.get()),
             "hunger_thresh": int(self.hunger_thresh_var.get()),
             "hunger_x": self.hunger_overlay.x,
@@ -4081,6 +4147,8 @@ class FarmBotHUD:
                 self.auto_open_h_var.set(bool(data["auto_open_h"]))
             if "auto_minimize" in data:
                 self.auto_minimize_var.set(bool(data["auto_minimize"]))
+            if "stop_after_harvest" in data:
+                self.stop_after_harvest_var.set(bool(data["stop_after_harvest"]))
             if "auto_eat" in data:
                 self.auto_eat_var.set(bool(data["auto_eat"]))
                 self.hunger_overlay.set_visible(bool(data["auto_eat"]))
