@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.4"
+APP_VERSION = "2.5.5"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -1972,13 +1972,14 @@ def detect_fishing_wheel(
 
     # 2b) Frame-diff motion fallback for ultra-dark charcoal/maroon/black needles!
     #     Samples 0.64R .. 1.12R (stays completely clear of the 5..0 countdown digit!).
+    #     Threshold 11.0 catches ultra-dark navy/charcoal needles (e.g. [28,36,53] on [27,30,39]).
     if needle_angle is None and prev_rgb is not None and prev_rgb.shape == rgb.shape:
         diff_map = np.sum(np.abs(rgb - prev_rgb), axis=2)
         motion_score = np.zeros(360, dtype=np.int16)
         for r in np.linspace(0.64 * R, 1.12 * R, 12):
             xs = np.clip(np.round(lcx + r * _FISH_COS).astype(int), 0, hw - 1)
             ys = np.clip(np.round(lcy + r * _FISH_SIN).astype(int), 0, hh - 1)
-            hit_m = diff_map[ys, xs] >= 18.0
+            hit_m = diff_map[ys, xs] >= 11.0
             motion_score += hit_m.astype(np.int16)
         m_runs = [
             (st, ln)
@@ -2021,17 +2022,19 @@ def detect_fishing_wheel(
         return (True, needle_angle, None, rgb)
 
     # 3) Universal target arc detection via pure RGB distance from median ring color!
-    #    Covers 0.78R .. 1.04R (right where the user aligns the dashed circle at 1.00R!)
-    ring_radii = np.linspace(0.78 * R, 1.04 * R, 14)
+    #    Covers 0.84R .. 1.03R (tight around the real 1.00R ring so shirt/hat outside don't bleed in!)
+    ring_radii = np.linspace(0.84 * R, 1.03 * R, 12)
     best_rgb = np.zeros((360, 3), dtype=np.float32)
     best_d_dark = np.full(360, -1.0, dtype=np.float32)
     thick_count = np.zeros(360, dtype=np.int16)
+    ring_samples = []
     for r in ring_radii:
         xs = np.clip(np.round(lcx + r * _FISH_COS).astype(int), 0, hw - 1)
         ys = np.clip(np.round(lcy + r * _FISH_SIN).astype(int), 0, hh - 1)
         pix = rgb[ys, xs]
+        ring_samples.append(pix)
         dd = np.sum(np.abs(pix - med_in), axis=1)
-        thick_count += (dd >= 65.0).astype(np.int16)
+        thick_count += (dd >= 60.0).astype(np.int16)
         upd = dd > best_d_dark
         best_d_dark = np.where(upd, dd, best_d_dark)
         best_rgb[upd] = pix[upd]
@@ -2043,13 +2046,13 @@ def detect_fishing_wheel(
         for d in range(-12, 13):
             dist[(na_int + d) % 360] = 0.0
 
-    # Cap threshold at 120 and use 94th percentile (not max!) so a stray bright pixel outside
+    # Cap threshold at 115 and use 94th percentile (not max!) so a stray bright pixel outside
     # the wheel can NEVER hide a very dark target arc.
-    # CRITICAL: Exclude the two ~8-deg pitch-black gap borders before/after the colored bar
-    # (max_channel < 55) so arc_start is the EXACT start of the colored bar, never 8 deg early!
+    # Lowered black-gap cutoff from 58 -> 44 so dark forest green ([22,62,22]) and deep royal blue
+    # ([19,22,102]) are NEVER clipped!
     p94 = float(np.percentile(dist, 94))
-    thr = min(120.0, max(52.0, p94 * 0.55))
-    not_black_gap = np.max(best_rgb, axis=1) >= 58.0
+    thr = min(115.0, max(48.0, p94 * 0.52))
+    not_black_gap = np.max(best_rgb, axis=1) >= 44.0
     t_mask = (dist >= thr) & not_black_gap
 
     bridged = t_mask.copy()
@@ -2057,11 +2060,41 @@ def detect_fishing_wheel(
         if not bridged[a] and t_mask[(a - 1) % 360] and t_mask[(a + 1) % 360]:
             bridged[a] = True
 
-    target_runs = [
-        (st, ln)
-        for (st, ln) in _find_circular_runs(bridged)
-        if 12 <= ln <= 95
-    ]
+    raw_runs = _find_circular_runs(bridged)
+    target_runs = [(st, ln) for (st, ln) in raw_runs if 14 <= ln <= 82]
+
+    # If a bright hat/shirt merged with a pastel target arc into a run > 82 deg, re-threshold
+    # tighter to split out the true 25..65 deg colored bar!
+    if not target_runs and any(ln > 82 for (_st, ln) in raw_runs):
+        tight_mask = (dist >= min(160.0, thr * 1.35)) & not_black_gap
+        target_runs = [
+            (st, ln)
+            for (st, ln) in _find_circular_runs(tight_mask)
+            if 14 <= ln <= 82
+        ]
+
+    # Dark/Black target arc fallback (e.g. pitch-dark navy/black bar [15,25,35] where max_channel < 44!):
+    # Detect where the thin teal base ring (med_ring) completely disappears across a 34..74 deg dark gap,
+    # then trim 8 deg off each end to strip the two ~8-deg endcaps!
+    if not target_runs:
+        teal_present = np.zeros(360, dtype=bool)
+        for pix in ring_samples[-6:]:  # outer half 0.94R..1.03R where thin teal ring sits
+            d_ring = np.sum(np.abs(pix - med_ring), axis=1)
+            teal_present |= (d_ring <= 46.0)
+        dark_gap = (~teal_present) & (np.max(best_rgb, axis=1) < 92.0)
+        if needle_angle is not None:
+            na_int = int(round(needle_angle))
+            for d in range(-10, 11):
+                dark_gap[(na_int + d) % 360] = False
+        gap_runs = [
+            (st, ln)
+            for (st, ln) in _find_circular_runs(dark_gap)
+            if 32 <= ln <= 76
+        ]
+        if gap_runs:
+            best_g = max(gap_runs, key=lambda run: run[1])
+            trim = 8
+            target_runs = [((best_g[0] + trim) % 360, max(14, best_g[1] - trim * 2))]
 
     # Geometric thickness fallback: even if the target arc is muted slate-blue (almost the
     # same RGB as the thin teal ring!), it is 2x thicker radially -> thick_count >= med + 2!
@@ -2076,12 +2109,17 @@ def detect_fishing_wheel(
         target_runs = [
             (st, ln)
             for (st, ln) in _find_circular_runs(t_thick)
-            if 12 <= ln <= 95
+            if 14 <= ln <= 82
         ]
 
     target_arc: tuple[float, float] | None = None
     if target_runs:
-        best_t = max(target_runs, key=lambda run: run[1])
+        # Prefer runs closest to the real WAVEVY target arc width (~35..50 deg)
+        # so a stray 18-deg shirt edge doesn't beat a true 42-deg target bar!
+        best_t = max(
+            target_runs,
+            key=lambda run: (1 if 26 <= run[1] <= 62 else 0, run[1]),
+        )
         target_arc = (float(best_t[0]), float(best_t[1]))
 
     if debug_out is not None:
@@ -3668,6 +3706,7 @@ class FarmBotHUD:
         last_e_ts = 0.0
         wheel_seen_start = 0.0
         pressed_this_wheel = False
+        invisible_streak = 0
         round_dbg: dict = {}
         prev_wheel_rgb = None
 
@@ -3723,6 +3762,13 @@ class FarmBotHUD:
                 now = time.time()
 
                 if not visible:
+                    # 3-frame flicker debounce while a wheel is active so a 1-frame capture hiccup
+                    # never aborts tracking mid-wheel!
+                    if wheel_seen_start > 0.0 and invisible_streak < 2:
+                        invisible_streak += 1
+                        self.stop_event.wait(0.015)
+                        continue
+                    invisible_streak = 0
                     # If a wheel stayed up >= 2.0s and vanished WITHOUT us pressing SPACE,
                     # log the miss + wheel snapshot, then immediately Hold E (no 18s wait)!
                     if (
@@ -3799,6 +3845,7 @@ class FarmBotHUD:
                     self.stop_event.wait(0.05)
                     continue
 
+                invisible_streak = 0
                 last_wheel_ts = now
                 if wheel_seen_start == 0.0:
                     wheel_seen_start = now
