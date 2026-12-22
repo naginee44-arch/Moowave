@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.5"
+APP_VERSION = "2.5.6"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -583,6 +583,46 @@ def send_space_key(hold: float = 0.055):
     user32.keybd_event(VK_SPACE, SCAN_SPACE, 0, 0)
     time.sleep(hold)
     user32.keybd_event(VK_SPACE, SCAN_SPACE, KEYEVENTF_KEYUP, 0)
+    time.sleep(0.03)
+
+
+def send_background_space(hwnd: int, hold: float = 0.050):
+    """
+    Send Spacebar directly to FiveM + any child NUI/CEF HWNDs via PostMessageW
+    WITHOUT stealing window focus or moving the mouse cursor!
+    """
+    if not hwnd:
+        return
+    WM_KEYDOWN = 0x0100
+    WM_KEYUP = 0x0101
+    WM_CHAR = 0x0102
+    lparam_down = 1 | (SCAN_SPACE << 16)
+    lparam_up = 1 | (SCAN_SPACE << 16) | (1 << 30) | (1 << 31)
+
+    targets: list[int] = [int(hwnd)]
+    try:
+        EnumChildProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def _child_cb(child_hwnd, _lparam):
+            targets.append(int(child_hwnd))
+            return True
+
+        user32.EnumChildWindows(hwnd, EnumChildProc(_child_cb), 0)
+    except Exception:
+        pass
+
+    for th in targets:
+        try:
+            user32.PostMessageW(th, WM_KEYDOWN, VK_SPACE, lparam_down)
+            user32.PostMessageW(th, WM_CHAR, VK_SPACE, lparam_down)
+        except Exception:
+            pass
+    time.sleep(hold)
+    for th in targets:
+        try:
+            user32.PostMessageW(th, WM_KEYUP, VK_SPACE, lparam_up)
+        except Exception:
+            pass
     time.sleep(0.03)
 
 
@@ -2367,6 +2407,7 @@ class FarmBotHUD:
         self.fish_lead_ms_var = tk.IntVar(value=45)
         self.fish_sat_var = tk.IntVar(value=125)
         self.fish_auto_e_var = tk.BooleanVar(value=True)
+        self.fish_bg_space_var = tk.BooleanVar(value=False)
         self.fish_idle_e_sec_var = tk.IntVar(value=18)
         self.next_timer_ts = 0.0
         self.last_ocr_attempt = 0.0
@@ -2777,7 +2818,20 @@ class FarmBotHUD:
         tk.Spinbox(r_fish, from_=5, to=90, increment=1, width=3, textvariable=self.fish_idle_e_sec_var).pack(
             side="left", padx=(2, 2)
         )
-        tk.Label(r_fish, text="วิ", bg="#111827", fg="#4ade80", font=("Segoe UI", 9)).pack(side="left")
+        tk.Label(r_fish, text="วิ", bg="#111827", fg="#4ade80", font=("Segoe UI", 9)).pack(side="left", padx=(0, 8))
+
+        tk.Checkbutton(
+            r_fish,
+            text="SPACE เบื้องหลัง (ไม่ดึงจอ)",
+            variable=self.fish_bg_space_var,
+            command=self._save_config,
+            bg="#111827",
+            fg="#38bdf8",
+            selectcolor="#0f172a",
+            activebackground="#111827",
+            activeforeground="#38bdf8",
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="left")
 
         r2c = tk.Frame(self.drawer, bg="#111827")
         r2c.pack(fill="x", pady=(0, 6))
@@ -3891,13 +3945,16 @@ class FarmBotHUD:
                             fivem_hwnd = find_fivem_window()
                             prev_hwnd = user32.GetForegroundWindow()
                             was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
-                            if not was_in_fivem and fivem_hwnd:
-                                focus_window(fivem_hwnd)
-                                time.sleep(0.010)
-                            send_space_key(hold=0.050)
-                            if not was_in_fivem and prev_hwnd and prev_hwnd != fivem_hwnd:
-                                time.sleep(0.020)
-                                focus_window(prev_hwnd)
+                            if not was_in_fivem and fivem_hwnd and bool(self.fish_bg_space_var.get()):
+                                send_background_space(fivem_hwnd, hold=0.050)
+                            else:
+                                if not was_in_fivem and fivem_hwnd:
+                                    focus_window(fivem_hwnd)
+                                    time.sleep(0.010)
+                                send_space_key(hold=0.050)
+                                if not was_in_fivem and prev_hwnd and prev_hwnd != fivem_hwnd:
+                                    time.sleep(0.020)
+                                    focus_window(prev_hwnd)
                             last_press_ts = time.time()
                             pressed_this_wheel = True
                             self.click_count += 1
@@ -5284,6 +5341,7 @@ class FarmBotHUD:
             "fish_lead_ms": int(self.fish_lead_ms_var.get()),
             "fish_sat": int(self.fish_sat_var.get()),
             "fish_auto_e": bool(self.fish_auto_e_var.get()),
+            "fish_bg_space": bool(self.fish_bg_space_var.get()),
             "fish_idle_e_sec": int(self.fish_idle_e_sec_var.get()),
             "base_colors": self.base_colors,
         }
@@ -5387,6 +5445,8 @@ class FarmBotHUD:
                 self.fish_sat_var.set(int(data["fish_sat"]))
             if "fish_auto_e" in data:
                 self.fish_auto_e_var.set(bool(data["fish_auto_e"]))
+            if "fish_bg_space" in data:
+                self.fish_bg_space_var.set(bool(data["fish_bg_space"]))
             if "fish_idle_e_sec" in data:
                 self.fish_idle_e_sec_var.set(int(data["fish_idle_e_sec"]))
             if data.get("mode") in ("farm", "fish"):
