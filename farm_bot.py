@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.16"
+APP_VERSION = "2.5.17"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -4103,12 +4103,13 @@ class FarmBotHUD:
                         arc_start, arc_len = cached_arc
                         prev_hwnd = user32.GetForegroundWindow()
                         was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
-                        # Cross-monitor focus hop: FiveM drops to ~15-20 FPS unfocused, so we
-                        # start focusing +220ms earlier (2-deg margin) to absorb focus_window +
-                        # 45ms DirectInput wake + 1 background frame and land SPACE dead-center!
-                        eff_lead_ms = lead_ms if was_in_fivem else (lead_ms + 220)
-                        margin = min(8.0 if was_in_fivem else 2.0, arc_len * 0.22)
-                        pred_deg = (needle_deg + omega * (eff_lead_ms / 1000.0)) % 360.0
+                        # Cross-monitor focus hop: tune +165ms lead with a safe 10-deg inner margin
+                        # (and cap pred_omega <= 220 deg/s against 1-frame jitter spikes) so SPACE
+                        # lands in the dead center of the ~40-deg bar instead of firing early!
+                        eff_lead_ms = lead_ms if was_in_fivem else (lead_ms + 165)
+                        margin = min(9.0 if was_in_fivem else 10.0, arc_len * 0.28)
+                        pred_omega = min(omega, 220.0)
+                        pred_deg = (needle_deg + pred_omega * (eff_lead_ms / 1000.0)) % 360.0
                         if _angle_in_arc(pred_deg, arc_start, arc_len, margin=margin) or _angle_in_arc(
                             needle_deg, arc_start, arc_len, margin=margin
                         ):
