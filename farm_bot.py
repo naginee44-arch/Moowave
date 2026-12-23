@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.6"
+APP_VERSION = "2.5.7"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -2818,20 +2818,7 @@ class FarmBotHUD:
         tk.Spinbox(r_fish, from_=5, to=90, increment=1, width=3, textvariable=self.fish_idle_e_sec_var).pack(
             side="left", padx=(2, 2)
         )
-        tk.Label(r_fish, text="วิ", bg="#111827", fg="#4ade80", font=("Segoe UI", 9)).pack(side="left", padx=(0, 8))
-
-        tk.Checkbutton(
-            r_fish,
-            text="SPACE เบื้องหลัง (ไม่ดึงจอ)",
-            variable=self.fish_bg_space_var,
-            command=self._save_config,
-            bg="#111827",
-            fg="#38bdf8",
-            selectcolor="#0f172a",
-            activebackground="#111827",
-            activeforeground="#38bdf8",
-            font=("Segoe UI", 9, "bold"),
-        ).pack(side="left")
+        tk.Label(r_fish, text="วิ", bg="#111827", fg="#4ade80", font=("Segoe UI", 9)).pack(side="left")
 
         r2c = tk.Frame(self.drawer, bg="#111827")
         r2c.pack(fill="x", pady=(0, 6))
@@ -3904,6 +3891,8 @@ class FarmBotHUD:
                 if wheel_seen_start == 0.0:
                     wheel_seen_start = now
                     pressed_this_wheel = False
+                    if not (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd)):
+                        self.last_fivem_hwnd = find_fivem_window()
 
                 if arc is not None:
                     cached_arc = arc
@@ -3936,25 +3925,29 @@ class FarmBotHUD:
                         and (now - last_press_ts) >= 0.45
                     ):
                         arc_start, arc_len = cached_arc
+                        prev_hwnd = user32.GetForegroundWindow()
+                        was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
+                        # When unfocused on another monitor, add +75ms lead to compensate for
+                        # focus_window + 35ms DirectInput keyboard wake so SPACE lands dead-center!
+                        eff_lead_ms = lead_ms if was_in_fivem else (lead_ms + 75)
                         # 8-deg safety margin inside leading edge -> never fires before needle enters bar!
                         margin = min(8.0, arc_len * 0.22)
-                        pred_deg = (needle_deg + omega * (lead_ms / 1000.0)) % 360.0
+                        pred_deg = (needle_deg + omega * (eff_lead_ms / 1000.0)) % 360.0
                         if _angle_in_arc(pred_deg, arc_start, arc_len, margin=margin) or _angle_in_arc(
                             needle_deg, arc_start, arc_len, margin=margin
                         ):
-                            fivem_hwnd = find_fivem_window()
-                            prev_hwnd = user32.GetForegroundWindow()
-                            was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
-                            if not was_in_fivem and fivem_hwnd and bool(self.fish_bg_space_var.get()):
-                                send_background_space(fivem_hwnd, hold=0.050)
-                            else:
-                                if not was_in_fivem and fivem_hwnd:
-                                    focus_window(fivem_hwnd)
-                                    time.sleep(0.010)
-                                send_space_key(hold=0.050)
-                                if not was_in_fivem and prev_hwnd and prev_hwnd != fivem_hwnd:
-                                    time.sleep(0.020)
-                                    focus_window(prev_hwnd)
+                            fivem_hwnd = (
+                                self.last_fivem_hwnd
+                                if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd))
+                                else find_fivem_window()
+                            )
+                            if not was_in_fivem and fivem_hwnd:
+                                focus_window(fivem_hwnd)
+                                time.sleep(0.035)
+                            send_space_key(hold=0.050)
+                            if not was_in_fivem and prev_hwnd and prev_hwnd != fivem_hwnd:
+                                time.sleep(0.025)
+                                focus_window(prev_hwnd)
                             last_press_ts = time.time()
                             pressed_this_wheel = True
                             self.click_count += 1
