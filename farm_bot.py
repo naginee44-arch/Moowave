@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.8"
+APP_VERSION = "2.5.9"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -3931,10 +3931,10 @@ class FarmBotHUD:
                         arc_start, arc_len = cached_arc
                         prev_hwnd = user32.GetForegroundWindow()
                         was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
-                        # Ultra-fast ~64ms cross-monitor focus hop (+45ms lead for 22ms DirectInput wake)
-                        eff_lead_ms = lead_ms if was_in_fivem else (lead_ms + 45)
-                        # 8-deg safety margin inside leading edge -> never fires before needle enters bar!
-                        margin = min(8.0, arc_len * 0.22)
+                        # Cross-monitor focus hop needs +85ms lead (focus_window + 22ms wake + 1 game frame)
+                        # so SPACE lands dead-center in the bar instead of near the trailing edge!
+                        eff_lead_ms = lead_ms if was_in_fivem else (lead_ms + 85)
+                        margin = min(8.0 if was_in_fivem else 5.0, arc_len * 0.22)
                         pred_deg = (needle_deg + omega * (eff_lead_ms / 1000.0)) % 360.0
                         if _angle_in_arc(pred_deg, arc_start, arc_len, margin=margin) or _angle_in_arc(
                             needle_deg, arc_start, arc_len, margin=margin
