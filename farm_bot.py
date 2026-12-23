@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.12"
+APP_VERSION = "2.5.13"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -437,10 +437,18 @@ def sample_buttons_and_footer_fast(
     return btn_s, ftr_s
 
 
-def click_at(x: int, y: int, rest_pos: tuple[int, int] | None = None):
+def click_at(
+    x: int,
+    y: int,
+    rest_pos: tuple[int, int] | None = None,
+    pre: float = 0.04,
+    hold: float = 0.05,
+    post: float = 0.04,
+):
     """Move cursor to (x, y), send left click via SendInput, then park cursor."""
     user32.SetCursorPos(int(x), int(y))
-    time.sleep(0.04)
+    if pre > 0:
+        time.sleep(pre)
 
     extra = ctypes.c_ulong(0)
     down = INPUT(
@@ -453,9 +461,10 @@ def click_at(x: int, y: int, rest_pos: tuple[int, int] | None = None):
     )
 
     user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(INPUT))
-    time.sleep(0.05)
+    time.sleep(hold)
     user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
-    time.sleep(0.04)
+    if post > 0:
+        time.sleep(post)
 
     if rest_pos is not None:
         user32.SetCursorPos(int(rest_pos[0]), int(rest_pos[1]))
@@ -744,11 +753,11 @@ def click_all_and_restore(
     points: list[tuple[int, int]],
     rest_pos: tuple[int, int] | None = None,
     target_hwnd=0,
-    click_delay: float = 0.20,
+    click_delay: float = 0.045,
 ):
     """
-    Click a list of points (right-to-left so disappearing/shifting cards are never skipped)
-    in one single brief visit to FiveM, then restore the user's cursor and active window.
+    Ultra-fast cross-monitor farm sweep (~0.65s for 5 slots, ~0.25s for 1 slot):
+    briefly focuses FiveM, clicks right-to-left (#5 -> #1), restores focus & exact cursor x2!
     """
     if not points:
         return
@@ -759,27 +768,33 @@ def click_all_and_restore(
 
     if not was_in_fivem and target_hwnd:
         focus_window(target_hwnd)
-        time.sleep(0.12)
-        # Wake up FiveM NUI focus on a harmless spot above the buttons so the
-        # very first real button click (#5) is never swallowed as a focus-only click!
+        time.sleep(0.045)
+        # Quick NUI focus-wake click on harmless spot above buttons so #5 is never swallowed
         wake_x, wake_y = rest_pos if rest_pos else (points[0][0], points[0][1] - 90)
-        click_at(wake_x, wake_y, rest_pos=None)
-        time.sleep(0.18)
+        click_at(wake_x, wake_y, rest_pos=None, pre=0.012, hold=0.022, post=0.012)
+        time.sleep(0.045)
 
-    # Reverse order (right-to-left: #5 -> #4 -> #3 -> #2 -> #1) so when a harvested
-    # animal disappears and remaining cards shift left, none of them get skipped!
+    # Reverse order (right-to-left: #5 -> #4 -> #3 -> #2 -> #1)
     ordered = list(reversed(points))
     for idx, (x, y) in enumerate(ordered):
-        click_at(x, y, rest_pos=rest_pos if (was_in_fivem and idx == len(ordered) - 1) else None)
+        click_at(
+            x,
+            y,
+            rest_pos=rest_pos if (was_in_fivem and idx == len(ordered) - 1) else None,
+            pre=0.015,
+            hold=0.025,
+            post=0.015,
+        )
         if idx < len(ordered) - 1:
             time.sleep(click_delay)
 
     if not was_in_fivem:
-        # Hold focus briefly so FiveM NUI finishes processing the last button click (#1)
-        time.sleep(0.22)
-        user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
-        if prev_hwnd:
+        time.sleep(0.055)
+        if prev_hwnd and prev_hwnd != target_hwnd:
             focus_window(prev_hwnd)
+        user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+        time.sleep(0.012)
+        user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
 
 
 def press_h_and_restore(target_hwnd=0):
