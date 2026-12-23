@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.10"
+APP_VERSION = "2.5.11"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -3932,10 +3932,10 @@ class FarmBotHUD:
                         prev_hwnd = user32.GetForegroundWindow()
                         was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
                         # Cross-monitor focus hop: FiveM drops to ~15-20 FPS unfocused, so we
-                        # start focusing 115ms earlier (+115ms lead, 10-deg target inside bar),
-                        # settle 45ms for DirectInput wake, and hold SPACE 60ms so it NEVER drops between frames!
-                        eff_lead_ms = lead_ms if was_in_fivem else (lead_ms + 115)
-                        margin = min(8.0 if was_in_fivem else 10.0, arc_len * 0.25)
+                        # start focusing +220ms earlier (2-deg margin) to absorb focus_window +
+                        # 45ms DirectInput wake + 1 background frame and land SPACE dead-center!
+                        eff_lead_ms = lead_ms if was_in_fivem else (lead_ms + 220)
+                        margin = min(8.0 if was_in_fivem else 2.0, arc_len * 0.22)
                         pred_deg = (needle_deg + omega * (eff_lead_ms / 1000.0)) % 360.0
                         if _angle_in_arc(pred_deg, arc_start, arc_len, margin=margin) or _angle_in_arc(
                             needle_deg, arc_start, arc_len, margin=margin
