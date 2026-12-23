@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.7"
+APP_VERSION = "2.5.8"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -578,12 +578,13 @@ def send_key_both(vk_code: int, scan_code: int, hold: float = 0.045):
     time.sleep(0.03)
 
 
-def send_space_key(hold: float = 0.055):
+def send_space_key(hold: float = 0.055, post_delay: float = 0.03):
     """Send Spacebar via keybd_event with BOTH VK_SPACE (0x20) and SCAN_SPACE (0x39)."""
     user32.keybd_event(VK_SPACE, SCAN_SPACE, 0, 0)
     time.sleep(hold)
     user32.keybd_event(VK_SPACE, SCAN_SPACE, KEYEVENTF_KEYUP, 0)
-    time.sleep(0.03)
+    if post_delay > 0:
+        time.sleep(post_delay)
 
 
 def send_background_space(hwnd: int, hold: float = 0.050):
@@ -3758,15 +3759,18 @@ class FarmBotHUD:
                 self._set_status("🎣 ไม่พบหน้าต่าง FiveM สำหรับกด E", "#f87171")
                 return
             prev_hwnd = user32.GetForegroundWindow()
+            prev_pos = get_cursor_pos()
             was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
             self._set_status(reason, "#38bdf8")
             if not was_in_fivem:
                 restore_window(fivem_hwnd)
                 time.sleep(0.40)
             send_hold_e(hold=1.50)
-            if not was_in_fivem and prev_hwnd and prev_hwnd != fivem_hwnd:
-                time.sleep(0.06)
-                focus_window(prev_hwnd)
+            if not was_in_fivem:
+                time.sleep(0.04)
+                if prev_hwnd and prev_hwnd != fivem_hwnd:
+                    focus_window(prev_hwnd)
+                user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
             last_e_ts = time.time()
             last_wheel_ts = last_e_ts
             self._set_status("🎣 กด E ค้างเหวี่ยงเบ็ดแล้ว! กำลังรอวงตกปลาขึ้น...", "#4ade80")
@@ -3927,9 +3931,8 @@ class FarmBotHUD:
                         arc_start, arc_len = cached_arc
                         prev_hwnd = user32.GetForegroundWindow()
                         was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
-                        # When unfocused on another monitor, add +75ms lead to compensate for
-                        # focus_window + 35ms DirectInput keyboard wake so SPACE lands dead-center!
-                        eff_lead_ms = lead_ms if was_in_fivem else (lead_ms + 75)
+                        # Ultra-fast ~64ms cross-monitor focus hop (+45ms lead for 22ms DirectInput wake)
+                        eff_lead_ms = lead_ms if was_in_fivem else (lead_ms + 45)
                         # 8-deg safety margin inside leading edge -> never fires before needle enters bar!
                         margin = min(8.0, arc_len * 0.22)
                         pred_deg = (needle_deg + omega * (eff_lead_ms / 1000.0)) % 360.0
@@ -3941,13 +3944,19 @@ class FarmBotHUD:
                                 if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd))
                                 else find_fivem_window()
                             )
+                            prev_pos = get_cursor_pos() if not was_in_fivem else None
                             if not was_in_fivem and fivem_hwnd:
                                 focus_window(fivem_hwnd)
-                                time.sleep(0.035)
-                            send_space_key(hold=0.050)
-                            if not was_in_fivem and prev_hwnd and prev_hwnd != fivem_hwnd:
-                                time.sleep(0.025)
-                                focus_window(prev_hwnd)
+                                time.sleep(0.022)
+                                send_space_key(hold=0.032, post_delay=0.010)
+                                if prev_hwnd and prev_hwnd != fivem_hwnd:
+                                    focus_window(prev_hwnd)
+                                if prev_pos is not None:
+                                    user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+                                    time.sleep(0.012)
+                                    user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+                            else:
+                                send_space_key(hold=0.045, post_delay=0.020)
                             last_press_ts = time.time()
                             pressed_this_wheel = True
                             self.click_count += 1
