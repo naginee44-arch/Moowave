@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.19"
+APP_VERSION = "2.5.20"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -2867,7 +2867,7 @@ class FarmBotHUD:
 
         tk.Checkbutton(
             r_fish2,
-            text="หยุดเมื่อตกครบ:",
+            text="หยุดบอทอัตโนมัติเมื่อเหยื่อหมด / กระเป๋าเต็ม (ตรวจจับเอง ไม่ต้องใส่เลข)",
             variable=self.fish_stop_enabled_var,
             command=self._save_config,
             bg="#111827",
@@ -2877,43 +2877,6 @@ class FarmBotHUD:
             activeforeground="#fbbf24",
             font=("Segoe UI", 9, "bold"),
         ).pack(side="left")
-
-        tk.Spinbox(
-            r_fish2,
-            from_=1,
-            to=9999,
-            increment=10,
-            width=5,
-            textvariable=self.fish_stop_limit_var,
-            command=self._save_config,
-        ).pack(side="left", padx=(3, 3))
-
-        tk.Label(r_fish2, text="ตัว", bg="#111827", fg="#fbbf24", font=("Segoe UI", 9)).pack(side="left", padx=(0, 6))
-
-        for preset in (150, 300):
-            tk.Button(
-                r_fish2,
-                text=str(preset),
-                command=lambda p=preset: self._set_fish_limit_preset(p),
-                bg="#1e293b",
-                fg="#fbbf24",
-                activebackground="#334155",
-                activeforeground="#fde68a",
-                relief="flat",
-                bd=0,
-                padx=6,
-                pady=1,
-                font=("Segoe UI", 8, "bold"),
-                cursor="hand2",
-            ).pack(side="left", padx=(0, 4))
-
-        tk.Label(
-            r_fish2,
-            text="(เหยื่อหมดก็หยุดเอง)",
-            bg="#111827",
-            fg="#94a3b8",
-            font=("Segoe UI", 8),
-        ).pack(side="left", padx=(2, 0))
 
         r2c = tk.Frame(self.drawer, bg="#111827")
         r2c.pack(fill="x", pady=(0, 6))
@@ -3058,14 +3021,7 @@ class FarmBotHUD:
                 self._log_lines = self._log_lines[-4:]
             self.log_lbl.config(text="\n".join(self._log_lines))
             if self.mode_var.get() == "fish":
-                try:
-                    lim = int(self.fish_stop_limit_var.get()) if self.fish_stop_enabled_var.get() else 0
-                except Exception:
-                    lim = 0
-                if lim > 0:
-                    self.count_lbl.config(text=f"ตก {self.fish_run_count}/{lim}")
-                else:
-                    self.count_lbl.config(text=f"ตกแล้ว {self.fish_run_count}")
+                self.count_lbl.config(text=f"ตกแล้ว {self.fish_run_count}")
             else:
                 self.count_lbl.config(text=f"กดแล้ว {self.click_count}")
 
@@ -3770,12 +3726,6 @@ class FarmBotHUD:
 
         self.root.after(0, _apply)
 
-    def _set_fish_limit_preset(self, val: int):
-        self.fish_stop_enabled_var.set(True)
-        self.fish_stop_limit_var.set(int(val))
-        self._save_config()
-        self._set_status(f"🎣 ตั้งเป้าหยุดบอทตกปลาไว้ที่ {val} ตัวแล้ว", "#fbbf24")
-
     def start_bot(self):
         if self.mode_var.get() == "fish":
             self.fish_overlay.set_visible(True)
@@ -3791,13 +3741,9 @@ class FarmBotHUD:
             self.stop_event.clear()
             self.start_btn.config(text="⏹ หยุดบอท", bg="#dc2626", activebackground="#b91c1c")
             self.dot_label.config(fg="#22c55e")
-            try:
-                lim = int(self.fish_stop_limit_var.get()) if self.fish_stop_enabled_var.get() else 0
-            except Exception:
-                lim = 0
-            if lim > 0:
+            if self.fish_stop_enabled_var.get():
                 self._set_status(
-                    f"🎣 โหมดตกปลาทำงานอยู่ (เป้า {lim} ตัว) — รอวงตกปลาขึ้นแล้วจะกด SPACE ให้ทันที!",
+                    "🎣 โหมดตกปลาทำงานอยู่ (หยุดอัตโนมัติเมื่อเหยื่อหมด/กระเป๋าเต็ม) — รอวงตกปลาขึ้น!",
                     "#4ade80",
                 )
             else:
@@ -3876,11 +3822,13 @@ class FarmBotHUD:
         post_space_check_ts = 0.0
         invisible_streak = 0
         consecutive_e_no_wheel = 0
+        consecutive_e_no_panel = 0
         round_dbg: dict = {}
         prev_wheel_rgb = None
 
-        def _do_hold_e(reason: str, focus_wait: float = 0.65):
-            nonlocal last_e_ts, last_wheel_ts, consecutive_e_no_wheel
+        def _do_hold_e(reason: str, focus_wait: float = 0.65) -> bool:
+            """Hold E to cast. Returns True if auto-stop triggered (bait empty / bag full)."""
+            nonlocal last_e_ts, last_wheel_ts, consecutive_e_no_wheel, consecutive_e_no_panel
             fivem_hwnd = (
                 self.last_fivem_hwnd
                 if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd))
@@ -3888,7 +3836,7 @@ class FarmBotHUD:
             )
             if not fivem_hwnd:
                 self._set_status("🎣 ไม่พบหน้าต่าง FiveM สำหรับกด E", "#f87171")
-                return
+                return False
             self.last_fivem_hwnd = fivem_hwnd
             prev_hwnd = user32.GetForegroundWindow()
             prev_pos = get_cursor_pos()
@@ -3909,7 +3857,31 @@ class FarmBotHUD:
             last_e_ts = time.time()
             last_wheel_ts = last_e_ts
             consecutive_e_no_wheel += 1
+
+            # Fast auto-detect bait empty / bag full: if FISHING SYSTEM panel was seen earlier
+            # in this session, check whether it reopened after holding E!
+            if bool(self.fish_stop_enabled_var.get()) and panel_seen_while_fishing and not self.stop_event.is_set():
+                self.stop_event.wait(1.4)
+                if not self.stop_event.is_set():
+                    if is_fishing_panel_visible(fivem_hwnd):
+                        consecutive_e_no_panel = 0
+                    else:
+                        consecutive_e_no_panel += 1
+                        if consecutive_e_no_panel >= 2:
+                            self.root.after(
+                                0,
+                                lambda cnt=self.fish_run_count: self.stop_bot(
+                                    f"🎉 เหยื่อหมด / กระเป๋าเต็ม (ตกได้ {cnt} ตัว) -> หยุดบอทอัตโนมัติ!",
+                                    "#22c55e",
+                                ),
+                            )
+                            return True
+                        # Retry once right away (~1.5s later) to confirm bait is truly empty
+                        self.stop_event.wait(1.5)
+                        if not self.stop_event.is_set() and not is_fishing_panel_visible(fivem_hwnd):
+                            return _do_hold_e("🎣 กด E ไม่เข้าโหมดตกปลา (ลองซ้ำอีกครั้งเพื่อยืนยันว่าเหยื่อหมด)...", focus_wait=0.55)
             self._set_status("🎣 กด E ค้างเหวี่ยงเบ็ดแล้ว! กำลังรอวงตกปลาขึ้น...", "#4ade80")
+            return False
 
         # Immediately focus FiveM briefly, hold E (1.55s) to enter fishing, then restore cursor!
         if not self.stop_event.is_set():
@@ -3917,7 +3889,8 @@ class FarmBotHUD:
             cx0, cy0, rad0 = self.fish_overlay.get_wheel_circle()
             vis0, _, _, _ = detect_fishing_wheel(cx0, cy0, rad0, sat_thresh=int(self.fish_sat_var.get()))
             if not vis0:
-                _do_hold_e("🎣 เริ่มบอทตกปลา -> โฟกัส FiveM แล้วกด E ค้างเหวี่ยงเบ็ด...", focus_wait=0.65)
+                if _do_hold_e("🎣 เริ่มบอทตกปลา -> โฟกัส FiveM แล้วกด E ค้างเหวี่ยงเบ็ด...", focus_wait=0.65):
+                    return
 
         while not self.stop_event.is_set():
             try:
@@ -3986,7 +3959,8 @@ class FarmBotHUD:
                         if auto_e and (now - last_e_ts) >= 3.0:
                             self.stop_event.wait(1.5)
                             if not self.stop_event.is_set():
-                                _do_hold_e("🎣 พลาดรอบเมื่อกี้ (รอ 1.5 วิ) -> กด E ค้างเข้าตกใหม่ทันที!")
+                                if _do_hold_e("🎣 พลาดรอบเมื่อกี้ (รอ 1.5 วิ) -> กด E ค้างเข้าตกใหม่ทันที!"):
+                                    return
                         continue
 
                     round_dbg.clear()
@@ -4017,8 +3991,8 @@ class FarmBotHUD:
                         if panel_seen_while_fishing and fh_chk and not is_fishing_panel_visible(fh_chk):
                             time.sleep(0.35)
                             if not self.stop_event.is_set() and not is_fishing_panel_visible(fh_chk):
-                                panel_seen_while_fishing = False
-                                _do_hold_e("🎣 กด SPACE พลาด (หลุดโหมดตกปลา) -> กด E ค้างเข้าตกใหม่ทันที!")
+                                if _do_hold_e("🎣 หลุดโหมดตกปลา / เหยื่ออาจหมด -> ลองกด E ค้างเช็กต่อ..."):
+                                    return
                                 continue
 
                     # Auto-Eat check between fishing skill-checks (never interrupts an active 5s wheel!)
@@ -4039,27 +4013,30 @@ class FarmBotHUD:
                                     self._auto_eat_food(fivem_hwnd, [], 30, reopen_farm=False)
                                     if auto_e and not self.stop_event.is_set():
                                         time.sleep(0.55)
-                                        _do_hold_e("🎣 กินข้าวเสร็จแล้ว -> กด E ค้างเข้าตกปลาต่อ...")
+                                        if _do_hold_e("🎣 กินข้าวเสร็จแล้ว -> กด E ค้างเข้าตกปลาต่อ..."):
+                                            return
                                     last_wheel_ts = time.time()
                                     continue
 
                     # If no wheel appeared for idle_e_sec (e.g. missed SPACE and exited fishing), hold E to re-enter!
                     if auto_e and (now - last_wheel_ts) >= idle_e_sec and (now - last_e_ts) >= idle_e_sec:
-                        if consecutive_e_no_wheel >= 3:
+                        if bool(self.fish_stop_enabled_var.get()) and consecutive_e_no_wheel >= 2:
                             self.root.after(
                                 0,
                                 lambda cnt=self.fish_run_count: self.stop_bot(
-                                    f"🎣 เหยื่อหมด / กด E ซ้ำ 3 รอบแล้ววงไม่ขึ้น (ตกได้ {cnt} ตัว) -> หยุดบอทอัตโนมัติ!",
-                                    "#fbbf24",
+                                    f"🎉 เหยื่อหมด / กระเป๋าเต็ม (ตกได้ {cnt} ตัว) -> หยุดบอทอัตโนมัติ!",
+                                    "#22c55e",
                                 ),
                             )
                             return
-                        _do_hold_e(f"🎣 ไม่พบวงตกปลาเกิน {idle_e_sec} วิ -> กด E ค้างเข้าตกปลาใหม่...")
+                        if _do_hold_e(f"🎣 ไม่พบวงตกปลาเกิน {idle_e_sec} วิ -> กด E ค้างเข้าตกปลาใหม่..."):
+                            return
                     self.stop_event.wait(0.05)
                     continue
 
                 invisible_streak = 0
                 consecutive_e_no_wheel = 0
+                consecutive_e_no_panel = 0
                 last_wheel_ts = now
                 if wheel_seen_start == 0.0:
                     wheel_seen_start = now
@@ -4161,23 +4138,6 @@ class FarmBotHUD:
                             total_cw_travel = 0.0
                             omega = 150.0
                             self.root.after(0, self.fish_overlay.flash_hit)
-                            try:
-                                fish_limit = (
-                                    int(self.fish_stop_limit_var.get())
-                                    if self.fish_stop_enabled_var.get()
-                                    else 0
-                                )
-                            except Exception:
-                                fish_limit = 0
-                            if fish_limit > 0 and self.fish_run_count >= fish_limit:
-                                self.root.after(
-                                    0,
-                                    lambda cnt=self.fish_run_count, lim=fish_limit: self.stop_bot(
-                                        f"🎉 ตกปลาครบ {cnt}/{lim} ตัวแล้ว! หยุดบอทอัตโนมัติ",
-                                        "#22c55e",
-                                    ),
-                                )
-                                return
                             self._set_status(
                                 f"🎣 กด SPACE! (เข็ม {int(needle_deg)}° -> คาด {int(pred_deg)}° | เป้า {int(arc_start)}°..{int((arc_start + arc_len) % 360)}°)",
                                 "#22c55e",
