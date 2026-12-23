@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.5"
+APP_VERSION = "2.5.14"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -437,10 +437,18 @@ def sample_buttons_and_footer_fast(
     return btn_s, ftr_s
 
 
-def click_at(x: int, y: int, rest_pos: tuple[int, int] | None = None):
+def click_at(
+    x: int,
+    y: int,
+    rest_pos: tuple[int, int] | None = None,
+    pre: float = 0.04,
+    hold: float = 0.05,
+    post: float = 0.04,
+):
     """Move cursor to (x, y), send left click via SendInput, then park cursor."""
     user32.SetCursorPos(int(x), int(y))
-    time.sleep(0.04)
+    if pre > 0:
+        time.sleep(pre)
 
     extra = ctypes.c_ulong(0)
     down = INPUT(
@@ -453,9 +461,10 @@ def click_at(x: int, y: int, rest_pos: tuple[int, int] | None = None):
     )
 
     user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(INPUT))
-    time.sleep(0.05)
+    time.sleep(hold)
     user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
-    time.sleep(0.04)
+    if post > 0:
+        time.sleep(post)
 
     if rest_pos is not None:
         user32.SetCursorPos(int(rest_pos[0]), int(rest_pos[1]))
@@ -578,11 +587,52 @@ def send_key_both(vk_code: int, scan_code: int, hold: float = 0.045):
     time.sleep(0.03)
 
 
-def send_space_key(hold: float = 0.055):
+def send_space_key(hold: float = 0.055, post_delay: float = 0.03):
     """Send Spacebar via keybd_event with BOTH VK_SPACE (0x20) and SCAN_SPACE (0x39)."""
     user32.keybd_event(VK_SPACE, SCAN_SPACE, 0, 0)
     time.sleep(hold)
     user32.keybd_event(VK_SPACE, SCAN_SPACE, KEYEVENTF_KEYUP, 0)
+    if post_delay > 0:
+        time.sleep(post_delay)
+
+
+def send_background_space(hwnd: int, hold: float = 0.050):
+    """
+    Send Spacebar directly to FiveM + any child NUI/CEF HWNDs via PostMessageW
+    WITHOUT stealing window focus or moving the mouse cursor!
+    """
+    if not hwnd:
+        return
+    WM_KEYDOWN = 0x0100
+    WM_KEYUP = 0x0101
+    WM_CHAR = 0x0102
+    lparam_down = 1 | (SCAN_SPACE << 16)
+    lparam_up = 1 | (SCAN_SPACE << 16) | (1 << 30) | (1 << 31)
+
+    targets: list[int] = [int(hwnd)]
+    try:
+        EnumChildProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def _child_cb(child_hwnd, _lparam):
+            targets.append(int(child_hwnd))
+            return True
+
+        user32.EnumChildWindows(hwnd, EnumChildProc(_child_cb), 0)
+    except Exception:
+        pass
+
+    for th in targets:
+        try:
+            user32.PostMessageW(th, WM_KEYDOWN, VK_SPACE, lparam_down)
+            user32.PostMessageW(th, WM_CHAR, VK_SPACE, lparam_down)
+        except Exception:
+            pass
+    time.sleep(hold)
+    for th in targets:
+        try:
+            user32.PostMessageW(th, WM_KEYUP, VK_SPACE, lparam_up)
+        except Exception:
+            pass
     time.sleep(0.03)
 
 
@@ -703,11 +753,11 @@ def click_all_and_restore(
     points: list[tuple[int, int]],
     rest_pos: tuple[int, int] | None = None,
     target_hwnd=0,
-    click_delay: float = 0.20,
+    click_delay: float = 0.045,
 ):
     """
-    Click a list of points (right-to-left so disappearing/shifting cards are never skipped)
-    in one single brief visit to FiveM, then restore the user's cursor and active window.
+    Ultra-fast cross-monitor farm sweep (~0.65s for 5 slots, ~0.25s for 1 slot):
+    briefly focuses FiveM, clicks right-to-left (#5 -> #1), restores focus & exact cursor x2!
     """
     if not points:
         return
@@ -718,27 +768,33 @@ def click_all_and_restore(
 
     if not was_in_fivem and target_hwnd:
         focus_window(target_hwnd)
-        time.sleep(0.12)
-        # Wake up FiveM NUI focus on a harmless spot above the buttons so the
-        # very first real button click (#5) is never swallowed as a focus-only click!
+        time.sleep(0.045)
+        # Quick NUI focus-wake click on harmless spot above buttons so #5 is never swallowed
         wake_x, wake_y = rest_pos if rest_pos else (points[0][0], points[0][1] - 90)
-        click_at(wake_x, wake_y, rest_pos=None)
-        time.sleep(0.18)
+        click_at(wake_x, wake_y, rest_pos=None, pre=0.012, hold=0.022, post=0.012)
+        time.sleep(0.045)
 
-    # Reverse order (right-to-left: #5 -> #4 -> #3 -> #2 -> #1) so when a harvested
-    # animal disappears and remaining cards shift left, none of them get skipped!
+    # Reverse order (right-to-left: #5 -> #4 -> #3 -> #2 -> #1)
     ordered = list(reversed(points))
     for idx, (x, y) in enumerate(ordered):
-        click_at(x, y, rest_pos=rest_pos if (was_in_fivem and idx == len(ordered) - 1) else None)
+        click_at(
+            x,
+            y,
+            rest_pos=rest_pos if (was_in_fivem and idx == len(ordered) - 1) else None,
+            pre=0.015,
+            hold=0.025,
+            post=0.015,
+        )
         if idx < len(ordered) - 1:
             time.sleep(click_delay)
 
     if not was_in_fivem:
-        # Hold focus briefly so FiveM NUI finishes processing the last button click (#1)
-        time.sleep(0.22)
-        user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
-        if prev_hwnd:
+        time.sleep(0.055)
+        if prev_hwnd and prev_hwnd != target_hwnd:
             focus_window(prev_hwnd)
+        user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+        time.sleep(0.012)
+        user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
 
 
 def press_h_and_restore(target_hwnd=0):
@@ -1841,6 +1897,32 @@ def _find_circular_runs(mask: "np.ndarray") -> list[tuple[int, int]]:
     return runs
 
 
+def is_fishing_panel_visible(fivem_hwnd: int) -> bool:
+    """
+    Fast ~2ms BitBlt check for the 'WAVEVY CITY FISHING SYSTEM' panel on the bottom-left of FiveM:
+    checks for the dark navy card + glowing cyan EXP bar/text in x=0.015..0.155, y=0.52..0.78.
+    """
+    if not (HAS_CV2 and ImageGrab is not None and np is not None and fivem_hwnd):
+        return False
+    frect = get_window_rect(fivem_hwnd)
+    if not frect:
+        return False
+    fx, fy, fw, fh = frect
+    x0 = int(fx + fw * 0.018)
+    y0 = int(fy + fh * 0.53)
+    w = max(80, int(fw * 0.135))
+    h = max(80, int(fh * 0.25))
+    try:
+        shot = ImageGrab.grab(bbox=(x0, y0, x0 + w, y0 + h), all_screens=True)
+        arr = np.array(shot)
+        # Dark navy card interior (>=55% dark pixels) AND glowing cyan EXP bar/header (>=40 cyan px)
+        dark_ratio = float(np.count_nonzero(np.max(arr, axis=2) < 62)) / max(1, arr.shape[0] * arr.shape[1])
+        cyan_px = int(np.count_nonzero((arr[:, :, 2] > 165) & (arr[:, :, 1] > 125) & (arr[:, :, 0] < 95)))
+        return dark_ratio >= 0.55 and cyan_px >= 40
+    except Exception:
+        return False
+
+
 def _angle_in_arc(angle: float, start: float, length: float, margin: float = 0.0) -> bool:
     """Return True if angle (0..360) lies inside circular arc [start+margin, start+length-margin]."""
     eff_len = length - 2.0 * margin
@@ -1972,13 +2054,14 @@ def detect_fishing_wheel(
 
     # 2b) Frame-diff motion fallback for ultra-dark charcoal/maroon/black needles!
     #     Samples 0.64R .. 1.12R (stays completely clear of the 5..0 countdown digit!).
+    #     Threshold 11.0 catches ultra-dark navy/charcoal needles (e.g. [28,36,53] on [27,30,39]).
     if needle_angle is None and prev_rgb is not None and prev_rgb.shape == rgb.shape:
         diff_map = np.sum(np.abs(rgb - prev_rgb), axis=2)
         motion_score = np.zeros(360, dtype=np.int16)
         for r in np.linspace(0.64 * R, 1.12 * R, 12):
             xs = np.clip(np.round(lcx + r * _FISH_COS).astype(int), 0, hw - 1)
             ys = np.clip(np.round(lcy + r * _FISH_SIN).astype(int), 0, hh - 1)
-            hit_m = diff_map[ys, xs] >= 18.0
+            hit_m = diff_map[ys, xs] >= 11.0
             motion_score += hit_m.astype(np.int16)
         m_runs = [
             (st, ln)
@@ -2021,17 +2104,19 @@ def detect_fishing_wheel(
         return (True, needle_angle, None, rgb)
 
     # 3) Universal target arc detection via pure RGB distance from median ring color!
-    #    Covers 0.78R .. 1.04R (right where the user aligns the dashed circle at 1.00R!)
-    ring_radii = np.linspace(0.78 * R, 1.04 * R, 14)
+    #    Covers 0.84R .. 1.03R (tight around the real 1.00R ring so shirt/hat outside don't bleed in!)
+    ring_radii = np.linspace(0.84 * R, 1.03 * R, 12)
     best_rgb = np.zeros((360, 3), dtype=np.float32)
     best_d_dark = np.full(360, -1.0, dtype=np.float32)
     thick_count = np.zeros(360, dtype=np.int16)
+    ring_samples = []
     for r in ring_radii:
         xs = np.clip(np.round(lcx + r * _FISH_COS).astype(int), 0, hw - 1)
         ys = np.clip(np.round(lcy + r * _FISH_SIN).astype(int), 0, hh - 1)
         pix = rgb[ys, xs]
+        ring_samples.append(pix)
         dd = np.sum(np.abs(pix - med_in), axis=1)
-        thick_count += (dd >= 65.0).astype(np.int16)
+        thick_count += (dd >= 60.0).astype(np.int16)
         upd = dd > best_d_dark
         best_d_dark = np.where(upd, dd, best_d_dark)
         best_rgb[upd] = pix[upd]
@@ -2043,13 +2128,13 @@ def detect_fishing_wheel(
         for d in range(-12, 13):
             dist[(na_int + d) % 360] = 0.0
 
-    # Cap threshold at 120 and use 94th percentile (not max!) so a stray bright pixel outside
+    # Cap threshold at 115 and use 94th percentile (not max!) so a stray bright pixel outside
     # the wheel can NEVER hide a very dark target arc.
-    # CRITICAL: Exclude the two ~8-deg pitch-black gap borders before/after the colored bar
-    # (max_channel < 55) so arc_start is the EXACT start of the colored bar, never 8 deg early!
+    # Lowered black-gap cutoff from 58 -> 44 so dark forest green ([22,62,22]) and deep royal blue
+    # ([19,22,102]) are NEVER clipped!
     p94 = float(np.percentile(dist, 94))
-    thr = min(120.0, max(52.0, p94 * 0.55))
-    not_black_gap = np.max(best_rgb, axis=1) >= 58.0
+    thr = min(115.0, max(48.0, p94 * 0.52))
+    not_black_gap = np.max(best_rgb, axis=1) >= 44.0
     t_mask = (dist >= thr) & not_black_gap
 
     bridged = t_mask.copy()
@@ -2057,11 +2142,41 @@ def detect_fishing_wheel(
         if not bridged[a] and t_mask[(a - 1) % 360] and t_mask[(a + 1) % 360]:
             bridged[a] = True
 
-    target_runs = [
-        (st, ln)
-        for (st, ln) in _find_circular_runs(bridged)
-        if 12 <= ln <= 95
-    ]
+    raw_runs = _find_circular_runs(bridged)
+    target_runs = [(st, ln) for (st, ln) in raw_runs if 14 <= ln <= 82]
+
+    # If a bright hat/shirt merged with a pastel target arc into a run > 82 deg, re-threshold
+    # tighter to split out the true 25..65 deg colored bar!
+    if not target_runs and any(ln > 82 for (_st, ln) in raw_runs):
+        tight_mask = (dist >= min(160.0, thr * 1.35)) & not_black_gap
+        target_runs = [
+            (st, ln)
+            for (st, ln) in _find_circular_runs(tight_mask)
+            if 14 <= ln <= 82
+        ]
+
+    # Dark/Black target arc fallback (e.g. pitch-dark navy/black bar [15,25,35] where max_channel < 44!):
+    # Detect where the thin teal base ring (med_ring) completely disappears across a 34..74 deg dark gap,
+    # then trim 8 deg off each end to strip the two ~8-deg endcaps!
+    if not target_runs:
+        teal_present = np.zeros(360, dtype=bool)
+        for pix in ring_samples[-6:]:  # outer half 0.94R..1.03R where thin teal ring sits
+            d_ring = np.sum(np.abs(pix - med_ring), axis=1)
+            teal_present |= (d_ring <= 46.0)
+        dark_gap = (~teal_present) & (np.max(best_rgb, axis=1) < 92.0)
+        if needle_angle is not None:
+            na_int = int(round(needle_angle))
+            for d in range(-10, 11):
+                dark_gap[(na_int + d) % 360] = False
+        gap_runs = [
+            (st, ln)
+            for (st, ln) in _find_circular_runs(dark_gap)
+            if 32 <= ln <= 76
+        ]
+        if gap_runs:
+            best_g = max(gap_runs, key=lambda run: run[1])
+            trim = 8
+            target_runs = [((best_g[0] + trim) % 360, max(14, best_g[1] - trim * 2))]
 
     # Geometric thickness fallback: even if the target arc is muted slate-blue (almost the
     # same RGB as the thin teal ring!), it is 2x thicker radially -> thick_count >= med + 2!
@@ -2076,12 +2191,17 @@ def detect_fishing_wheel(
         target_runs = [
             (st, ln)
             for (st, ln) in _find_circular_runs(t_thick)
-            if 12 <= ln <= 95
+            if 14 <= ln <= 82
         ]
 
     target_arc: tuple[float, float] | None = None
     if target_runs:
-        best_t = max(target_runs, key=lambda run: run[1])
+        # Prefer runs closest to the real WAVEVY target arc width (~35..50 deg)
+        # so a stray 18-deg shirt edge doesn't beat a true 42-deg target bar!
+        best_t = max(
+            target_runs,
+            key=lambda run: (1 if 26 <= run[1] <= 62 else 0, run[1]),
+        )
         target_arc = (float(best_t[0]), float(best_t[1]))
 
     if debug_out is not None:
@@ -2329,6 +2449,7 @@ class FarmBotHUD:
         self.fish_lead_ms_var = tk.IntVar(value=45)
         self.fish_sat_var = tk.IntVar(value=125)
         self.fish_auto_e_var = tk.BooleanVar(value=True)
+        self.fish_bg_space_var = tk.BooleanVar(value=False)
         self.fish_idle_e_sec_var = tk.IntVar(value=18)
         self.fish_stop_enabled_var = tk.BooleanVar(value=True)
         self.fish_stop_limit_var = tk.IntVar(value=300)
@@ -2749,7 +2870,7 @@ class FarmBotHUD:
 
         tk.Checkbutton(
             r_fish2,
-            text="หยุดบอทเมื่อตกครบ:",
+            text="หยุดเมื่อตกครบ:",
             variable=self.fish_stop_enabled_var,
             command=self._save_config,
             bg="#111827",
@@ -2768,15 +2889,34 @@ class FarmBotHUD:
             width=5,
             textvariable=self.fish_stop_limit_var,
             command=self._save_config,
-        ).pack(side="left", padx=(3, 4))
+        ).pack(side="left", padx=(3, 3))
+
+        tk.Label(r_fish2, text="ตัว", bg="#111827", fg="#fbbf24", font=("Segoe UI", 9)).pack(side="left", padx=(0, 6))
+
+        for preset in (150, 300):
+            tk.Button(
+                r_fish2,
+                text=str(preset),
+                command=lambda p=preset: self._set_fish_limit_preset(p),
+                bg="#1e293b",
+                fg="#fbbf24",
+                activebackground="#334155",
+                activeforeground="#fde68a",
+                relief="flat",
+                bd=0,
+                padx=6,
+                pady=1,
+                font=("Segoe UI", 8, "bold"),
+                cursor="hand2",
+            ).pack(side="left", padx=(0, 4))
 
         tk.Label(
             r_fish2,
-            text="ตัว (เริ่มนับใหม่ทุกครั้งที่กดเริ่มบอท)",
+            text="(เหยื่อหมดก็หยุดเอง)",
             bg="#111827",
             fg="#94a3b8",
             font=("Segoe UI", 8),
-        ).pack(side="left")
+        ).pack(side="left", padx=(2, 0))
 
         r2c = tk.Frame(self.drawer, bg="#111827")
         r2c.pack(fill="x", pady=(0, 6))
@@ -3633,6 +3773,12 @@ class FarmBotHUD:
 
         self.root.after(0, _apply)
 
+    def _set_fish_limit_preset(self, val: int):
+        self.fish_stop_enabled_var.set(True)
+        self.fish_stop_limit_var.set(int(val))
+        self._save_config()
+        self._set_status(f"🎣 ตั้งเป้าหยุดบอทตกปลาไว้ที่ {val} ตัวแล้ว", "#fbbf24")
+
     def start_bot(self):
         if self.mode_var.get() == "fish":
             self.fish_overlay.set_visible(True)
@@ -3653,7 +3799,10 @@ class FarmBotHUD:
             except Exception:
                 lim = 0
             if lim > 0:
-                self._set_status(f"🎣 โหมดตกปลาทำงานอยู่ (เป้า {lim} ตัว) — รอวงตกปลาขึ้นแล้วจะกด SPACE ให้ทันที!", "#4ade80")
+                self._set_status(
+                    f"🎣 โหมดตกปลาทำงานอยู่ (เป้า {lim} ตัว) — รอวงตกปลาขึ้นแล้วจะกด SPACE ให้ทันที!",
+                    "#4ade80",
+                )
             else:
                 self._set_status("🎣 โหมดตกปลาทำงานอยู่ — รอวงตกปลาขึ้นแล้วจะกด SPACE ให้ทันที!", "#4ade80")
             self.worker_thread = threading.Thread(target=self._fishing_loop, daemon=True)
@@ -3726,27 +3875,35 @@ class FarmBotHUD:
         last_e_ts = 0.0
         wheel_seen_start = 0.0
         pressed_this_wheel = False
+        panel_seen_while_fishing = False
+        post_space_check_ts = 0.0
+        invisible_streak = 0
+        consecutive_e_no_wheel = 0
         round_dbg: dict = {}
         prev_wheel_rgb = None
 
         def _do_hold_e(reason: str):
-            nonlocal last_e_ts, last_wheel_ts
+            nonlocal last_e_ts, last_wheel_ts, consecutive_e_no_wheel
             fivem_hwnd = find_fivem_window()
             if not fivem_hwnd:
                 self._set_status("🎣 ไม่พบหน้าต่าง FiveM สำหรับกด E", "#f87171")
                 return
             prev_hwnd = user32.GetForegroundWindow()
+            prev_pos = get_cursor_pos()
             was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
             self._set_status(reason, "#38bdf8")
             if not was_in_fivem:
                 restore_window(fivem_hwnd)
                 time.sleep(0.40)
             send_hold_e(hold=1.50)
-            if not was_in_fivem and prev_hwnd and prev_hwnd != fivem_hwnd:
-                time.sleep(0.06)
-                focus_window(prev_hwnd)
+            if not was_in_fivem:
+                time.sleep(0.04)
+                if prev_hwnd and prev_hwnd != fivem_hwnd:
+                    focus_window(prev_hwnd)
+                user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
             last_e_ts = time.time()
             last_wheel_ts = last_e_ts
+            consecutive_e_no_wheel += 1
             self._set_status("🎣 กด E ค้างเหวี่ยงเบ็ดแล้ว! กำลังรอวงตกปลาขึ้น...", "#4ade80")
 
         # Immediately hold E (1.50s) on bot start to enter fishing mode right away!
@@ -3781,6 +3938,13 @@ class FarmBotHUD:
                 now = time.time()
 
                 if not visible:
+                    # 3-frame flicker debounce while a wheel is active so a 1-frame capture hiccup
+                    # never aborts tracking mid-wheel!
+                    if wheel_seen_start > 0.0 and invisible_streak < 2:
+                        invisible_streak += 1
+                        self.stop_event.wait(0.015)
+                        continue
+                    invisible_streak = 0
                     # If a wheel stayed up >= 2.0s and vanished WITHOUT us pressing SPACE,
                     # log the miss + wheel snapshot, then immediately Hold E (no 18s wait)!
                     if (
@@ -3814,9 +3978,9 @@ class FarmBotHUD:
                         total_cw_travel = 0.0
                         omega = 150.0
                         if auto_e and (now - last_e_ts) >= 3.0:
-                            self.stop_event.wait(2.5)
+                            self.stop_event.wait(1.5)
                             if not self.stop_event.is_set():
-                                _do_hold_e("🎣 พลาดรอบเมื่อกี้ (รอ 2.5 วิ) -> กด E ค้างเข้าตกใหม่ทันที!")
+                                _do_hold_e("🎣 พลาดรอบเมื่อกี้ (รอ 1.5 วิ) -> กด E ค้างเข้าตกใหม่ทันที!")
                         continue
 
                     round_dbg.clear()
@@ -3828,6 +3992,28 @@ class FarmBotHUD:
                     moved_frames = 0
                     total_cw_travel = 0.0
                     omega = 150.0
+
+                    # Fast post-SPACE miss check (~2.2s after pressing SPACE):
+                    # If the 'FISHING SYSTEM' panel was visible while fishing and vanished after SPACE,
+                    # we missed SPACE and exited fishing -> Hold E immediately instead of waiting 18s!
+                    if (
+                        auto_e
+                        and post_space_check_ts > 0.0
+                        and now >= post_space_check_ts
+                        and (now - last_e_ts) >= 3.0
+                    ):
+                        post_space_check_ts = 0.0
+                        fh_chk = (
+                            self.last_fivem_hwnd
+                            if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd))
+                            else find_fivem_window()
+                        )
+                        if panel_seen_while_fishing and fh_chk and not is_fishing_panel_visible(fh_chk):
+                            time.sleep(0.35)
+                            if not self.stop_event.is_set() and not is_fishing_panel_visible(fh_chk):
+                                panel_seen_while_fishing = False
+                                _do_hold_e("🎣 กด SPACE พลาด (หลุดโหมดตกปลา) -> กด E ค้างเข้าตกใหม่ทันที!")
+                                continue
 
                     # Auto-Eat check between fishing skill-checks (never interrupts an active 5s wheel!)
                     if self.auto_eat_var.get() and (now - self.last_hunger_check_ts) >= 8.0:
@@ -3853,14 +4039,30 @@ class FarmBotHUD:
 
                     # If no wheel appeared for idle_e_sec (e.g. missed SPACE and exited fishing), hold E to re-enter!
                     if auto_e and (now - last_wheel_ts) >= idle_e_sec and (now - last_e_ts) >= idle_e_sec:
+                        if consecutive_e_no_wheel >= 3:
+                            self.root.after(
+                                0,
+                                lambda cnt=self.fish_run_count: self.stop_bot(
+                                    f"🎣 เหยื่อหมด / กด E ซ้ำ 3 รอบแล้ววงไม่ขึ้น (ตกได้ {cnt} ตัว) -> หยุดบอทอัตโนมัติ!",
+                                    "#fbbf24",
+                                ),
+                            )
+                            return
                         _do_hold_e(f"🎣 ไม่พบวงตกปลาเกิน {idle_e_sec} วิ -> กด E ค้างเข้าตกปลาใหม่...")
                     self.stop_event.wait(0.05)
                     continue
 
+                invisible_streak = 0
+                consecutive_e_no_wheel = 0
                 last_wheel_ts = now
                 if wheel_seen_start == 0.0:
                     wheel_seen_start = now
                     pressed_this_wheel = False
+                    post_space_check_ts = 0.0
+                    if not (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd)):
+                        self.last_fivem_hwnd = find_fivem_window()
+                    if self.last_fivem_hwnd and is_fishing_panel_visible(self.last_fivem_hwnd):
+                        panel_seen_while_fishing = True
 
                 if arc is not None:
                     cached_arc = arc
@@ -3893,24 +4095,38 @@ class FarmBotHUD:
                         and (now - last_press_ts) >= 0.45
                     ):
                         arc_start, arc_len = cached_arc
-                        # 8-deg safety margin inside leading edge -> never fires before needle enters bar!
-                        margin = min(8.0, arc_len * 0.22)
-                        pred_deg = (needle_deg + omega * (lead_ms / 1000.0)) % 360.0
+                        prev_hwnd = user32.GetForegroundWindow()
+                        was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
+                        # Cross-monitor focus hop: FiveM drops to ~15-20 FPS unfocused, so we
+                        # start focusing +220ms earlier (2-deg margin) to absorb focus_window +
+                        # 45ms DirectInput wake + 1 background frame and land SPACE dead-center!
+                        eff_lead_ms = lead_ms if was_in_fivem else (lead_ms + 220)
+                        margin = min(8.0 if was_in_fivem else 2.0, arc_len * 0.22)
+                        pred_deg = (needle_deg + omega * (eff_lead_ms / 1000.0)) % 360.0
                         if _angle_in_arc(pred_deg, arc_start, arc_len, margin=margin) or _angle_in_arc(
                             needle_deg, arc_start, arc_len, margin=margin
                         ):
-                            fivem_hwnd = find_fivem_window()
-                            prev_hwnd = user32.GetForegroundWindow()
-                            was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
+                            fivem_hwnd = (
+                                self.last_fivem_hwnd
+                                if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd))
+                                else find_fivem_window()
+                            )
+                            prev_pos = get_cursor_pos() if not was_in_fivem else None
                             if not was_in_fivem and fivem_hwnd:
                                 focus_window(fivem_hwnd)
-                                time.sleep(0.010)
-                            send_space_key(hold=0.050)
-                            if not was_in_fivem and prev_hwnd and prev_hwnd != fivem_hwnd:
-                                time.sleep(0.020)
-                                focus_window(prev_hwnd)
+                                time.sleep(0.045)
+                                send_space_key(hold=0.060, post_delay=0.010)
+                                if prev_hwnd and prev_hwnd != fivem_hwnd:
+                                    focus_window(prev_hwnd)
+                                if prev_pos is not None:
+                                    user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+                                    time.sleep(0.012)
+                                    user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+                            else:
+                                send_space_key(hold=0.045, post_delay=0.020)
                             last_press_ts = time.time()
                             pressed_this_wheel = True
+                            post_space_check_ts = last_press_ts + 2.2
                             self.click_count += 1
                             self.fish_run_count += 1
                             _log_fishing_event(
@@ -5314,6 +5530,7 @@ class FarmBotHUD:
             "fish_lead_ms": int(self.fish_lead_ms_var.get()),
             "fish_sat": int(self.fish_sat_var.get()),
             "fish_auto_e": bool(self.fish_auto_e_var.get()),
+            "fish_bg_space": bool(self.fish_bg_space_var.get()),
             "fish_idle_e_sec": int(self.fish_idle_e_sec_var.get()),
             "fish_stop_enabled": bool(self.fish_stop_enabled_var.get()),
             "fish_stop_limit": int(self.fish_stop_limit_var.get()),
@@ -5419,6 +5636,8 @@ class FarmBotHUD:
                 self.fish_sat_var.set(int(data["fish_sat"]))
             if "fish_auto_e" in data:
                 self.fish_auto_e_var.set(bool(data["fish_auto_e"]))
+            if "fish_bg_space" in data:
+                self.fish_bg_space_var.set(bool(data["fish_bg_space"]))
             if "fish_idle_e_sec" in data:
                 self.fish_idle_e_sec_var.set(int(data["fish_idle_e_sec"]))
             if "fish_stop_enabled" in data:
