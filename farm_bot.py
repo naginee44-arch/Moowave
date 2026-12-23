@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.15"
+APP_VERSION = "2.5.16"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -2862,24 +2862,6 @@ class FarmBotHUD:
             side="left", padx=(3, 8)
         )
 
-        tk.Checkbutton(
-            r_fish,
-            text="กด E ใหม่:",
-            variable=self.fish_auto_e_var,
-            command=self._save_config,
-            bg="#111827",
-            fg="#4ade80",
-            selectcolor="#0f172a",
-            activebackground="#111827",
-            activeforeground="#4ade80",
-            font=("Segoe UI", 9, "bold"),
-        ).pack(side="left")
-
-        tk.Spinbox(r_fish, from_=5, to=90, increment=1, width=3, textvariable=self.fish_idle_e_sec_var).pack(
-            side="left", padx=(2, 2)
-        )
-        tk.Label(r_fish, text="วิ", bg="#111827", fg="#4ade80", font=("Segoe UI", 9)).pack(side="left")
-
         r_fish2 = tk.Frame(self.drawer, bg="#111827")
         r_fish2.pack(fill="x", pady=(0, 6))
 
@@ -3897,45 +3879,54 @@ class FarmBotHUD:
         round_dbg: dict = {}
         prev_wheel_rgb = None
 
-        def _do_hold_e(reason: str):
+        def _do_hold_e(reason: str, focus_wait: float = 0.65):
             nonlocal last_e_ts, last_wheel_ts, consecutive_e_no_wheel
-            fivem_hwnd = find_fivem_window()
+            fivem_hwnd = (
+                self.last_fivem_hwnd
+                if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd))
+                else find_fivem_window()
+            )
             if not fivem_hwnd:
                 self._set_status("🎣 ไม่พบหน้าต่าง FiveM สำหรับกด E", "#f87171")
                 return
+            self.last_fivem_hwnd = fivem_hwnd
             prev_hwnd = user32.GetForegroundWindow()
             prev_pos = get_cursor_pos()
             was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
             self._set_status(reason, "#38bdf8")
             if not was_in_fivem:
                 restore_window(fivem_hwnd)
-                time.sleep(0.40)
-            send_hold_e(hold=1.50)
+                focus_window(fivem_hwnd)
+                time.sleep(focus_wait)
+            send_hold_e(hold=1.55)
             if not was_in_fivem:
-                time.sleep(0.04)
+                time.sleep(0.08)
                 if prev_hwnd and prev_hwnd != fivem_hwnd:
                     focus_window(prev_hwnd)
+                user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+                time.sleep(0.015)
                 user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
             last_e_ts = time.time()
             last_wheel_ts = last_e_ts
             consecutive_e_no_wheel += 1
             self._set_status("🎣 กด E ค้างเหวี่ยงเบ็ดแล้ว! กำลังรอวงตกปลาขึ้น...", "#4ade80")
 
-        # Immediately hold E (1.50s) on bot start to enter fishing mode right away!
-        if bool(self.fish_auto_e_var.get()) and not self.stop_event.is_set():
-            time.sleep(0.35)  # let Start button click finish before focusing FiveM
+        # Immediately focus FiveM briefly, hold E (1.55s) to enter fishing, then restore cursor!
+        if not self.stop_event.is_set():
+            time.sleep(0.25)  # let Start button click finish cleanly
             cx0, cy0, rad0 = self.fish_overlay.get_wheel_circle()
             vis0, _, _, _ = detect_fishing_wheel(cx0, cy0, rad0, sat_thresh=int(self.fish_sat_var.get()))
             if not vis0:
-                _do_hold_e("🎣 เริ่มบอทตกปลา -> กด E ค้าง (1.5 วิ) เพื่อเหวี่ยงเบ็ด...")
+                _do_hold_e("🎣 เริ่มบอทตกปลา -> โฟกัส FiveM แล้วกด E ค้างเหวี่ยงเบ็ด...", focus_wait=0.65)
 
         while not self.stop_event.is_set():
             try:
                 cx, cy, radius = self.fish_overlay.get_wheel_circle()
                 sat_thresh = int(self.fish_sat_var.get())
                 lead_ms = int(self.fish_lead_ms_var.get())
-                auto_e = bool(self.fish_auto_e_var.get())
-                idle_e_sec = max(5, int(self.fish_idle_e_sec_var.get()))
+                auto_e = True
+                lv_now = max(1, min(5, int(self.fish_level_var.get())))
+                idle_e_sec = FISH_LEVEL_BASE_SEC.get(lv_now, 12) + 6
 
                 # Once target arc is confirmed for 2 frames, skip ring scan for 2x faster needle tracking!
                 need_target = (cached_arc is None) or (cached_arc_hits < 2)
