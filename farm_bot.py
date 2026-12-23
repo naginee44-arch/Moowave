@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.11"
+APP_VERSION = "2.5.12"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -1880,6 +1880,32 @@ def _find_circular_runs(mask: "np.ndarray") -> list[tuple[int, int]]:
         else:
             i += 1
     return runs
+
+
+def is_fishing_panel_visible(fivem_hwnd: int) -> bool:
+    """
+    Fast ~2ms BitBlt check for the 'WAVEVY CITY FISHING SYSTEM' panel on the bottom-left of FiveM:
+    checks for the dark navy card + glowing cyan EXP bar/text in x=0.015..0.155, y=0.52..0.78.
+    """
+    if not (HAS_CV2 and ImageGrab is not None and np is not None and fivem_hwnd):
+        return False
+    frect = get_window_rect(fivem_hwnd)
+    if not frect:
+        return False
+    fx, fy, fw, fh = frect
+    x0 = int(fx + fw * 0.018)
+    y0 = int(fy + fh * 0.53)
+    w = max(80, int(fw * 0.135))
+    h = max(80, int(fh * 0.25))
+    try:
+        shot = ImageGrab.grab(bbox=(x0, y0, x0 + w, y0 + h), all_screens=True)
+        arr = np.array(shot)
+        # Dark navy card interior (>=55% dark pixels) AND glowing cyan EXP bar/header (>=40 cyan px)
+        dark_ratio = float(np.count_nonzero(np.max(arr, axis=2) < 62)) / max(1, arr.shape[0] * arr.shape[1])
+        cyan_px = int(np.count_nonzero((arr[:, :, 2] > 165) & (arr[:, :, 1] > 125) & (arr[:, :, 0] < 95)))
+        return dark_ratio >= 0.55 and cyan_px >= 40
+    except Exception:
+        return False
 
 
 def _angle_in_arc(angle: float, start: float, length: float, margin: float = 0.0) -> bool:
@@ -3748,6 +3774,8 @@ class FarmBotHUD:
         last_e_ts = 0.0
         wheel_seen_start = 0.0
         pressed_this_wheel = False
+        panel_seen_while_fishing = False
+        post_space_check_ts = 0.0
         invisible_streak = 0
         round_dbg: dict = {}
         prev_wheel_rgb = None
@@ -3847,9 +3875,9 @@ class FarmBotHUD:
                         total_cw_travel = 0.0
                         omega = 150.0
                         if auto_e and (now - last_e_ts) >= 3.0:
-                            self.stop_event.wait(2.5)
+                            self.stop_event.wait(1.5)
                             if not self.stop_event.is_set():
-                                _do_hold_e("🎣 พลาดรอบเมื่อกี้ (รอ 2.5 วิ) -> กด E ค้างเข้าตกใหม่ทันที!")
+                                _do_hold_e("🎣 พลาดรอบเมื่อกี้ (รอ 1.5 วิ) -> กด E ค้างเข้าตกใหม่ทันที!")
                         continue
 
                     round_dbg.clear()
@@ -3861,6 +3889,28 @@ class FarmBotHUD:
                     moved_frames = 0
                     total_cw_travel = 0.0
                     omega = 150.0
+
+                    # Fast post-SPACE miss check (~2.2s after pressing SPACE):
+                    # If the 'FISHING SYSTEM' panel was visible while fishing and vanished after SPACE,
+                    # we missed SPACE and exited fishing -> Hold E immediately instead of waiting 18s!
+                    if (
+                        auto_e
+                        and post_space_check_ts > 0.0
+                        and now >= post_space_check_ts
+                        and (now - last_e_ts) >= 3.0
+                    ):
+                        post_space_check_ts = 0.0
+                        fh_chk = (
+                            self.last_fivem_hwnd
+                            if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd))
+                            else find_fivem_window()
+                        )
+                        if panel_seen_while_fishing and fh_chk and not is_fishing_panel_visible(fh_chk):
+                            time.sleep(0.35)
+                            if not self.stop_event.is_set() and not is_fishing_panel_visible(fh_chk):
+                                panel_seen_while_fishing = False
+                                _do_hold_e("🎣 กด SPACE พลาด (หลุดโหมดตกปลา) -> กด E ค้างเข้าตกใหม่ทันที!")
+                                continue
 
                     # Auto-Eat check between fishing skill-checks (never interrupts an active 5s wheel!)
                     if self.auto_eat_var.get() and (now - self.last_hunger_check_ts) >= 8.0:
@@ -3895,8 +3945,11 @@ class FarmBotHUD:
                 if wheel_seen_start == 0.0:
                     wheel_seen_start = now
                     pressed_this_wheel = False
+                    post_space_check_ts = 0.0
                     if not (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd)):
                         self.last_fivem_hwnd = find_fivem_window()
+                    if self.last_fivem_hwnd and is_fishing_panel_visible(self.last_fivem_hwnd):
+                        panel_seen_while_fishing = True
 
                 if arc is not None:
                     cached_arc = arc
@@ -3960,6 +4013,7 @@ class FarmBotHUD:
                                 send_space_key(hold=0.045, post_delay=0.020)
                             last_press_ts = time.time()
                             pressed_this_wheel = True
+                            post_space_check_ts = last_press_ts + 2.2
                             self.click_count += 1
                             _log_fishing_event(
                                 {
