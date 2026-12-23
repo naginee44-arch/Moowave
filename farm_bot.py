@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.14"
+APP_VERSION = "2.5.15"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -2024,9 +2024,10 @@ def detect_fishing_wheel(
     if float(np.max(med_in)) > 68.0:
         return (False, None, None, None)
 
-    # 2) Universal needle detection on 0.62R .. 0.80R (COMPLETELY outside 'SPACE' and
-    #    completely below the '5..0' countdown digit so 5->4->3 never fakes needle=90 deg!)
-    needle_radii = np.linspace(0.62 * R, 0.80 * R, 9)
+    # 2) Universal needle detection on 0.68R .. 0.82R (COMPLETELY outside 'SPACE' and
+    #    completely below the '5..0' countdown digit so 5->4->3->0 never fakes needle=88 deg
+    #    and never blocks the motion-diff fallback for ultra-dark maroon/burgundy needles!)
+    needle_radii = np.linspace(0.68 * R, 0.82 * R, 9)
     needle_score = np.zeros(360, dtype=np.int16)
     for r in needle_radii:
         xs = np.clip(np.round(lcx + r * _FISH_COS).astype(int), 0, hw - 1)
@@ -2053,12 +2054,12 @@ def detect_fishing_wheel(
         needle_angle = (best[0] + (best[1] - 1) / 2.0) % 360.0
 
     # 2b) Frame-diff motion fallback for ultra-dark charcoal/maroon/black needles!
-    #     Samples 0.64R .. 1.12R (stays completely clear of the 5..0 countdown digit!).
-    #     Threshold 11.0 catches ultra-dark navy/charcoal needles (e.g. [28,36,53] on [27,30,39]).
+    #     Samples 0.68R .. 1.12R (stays completely clear of the 5..0 countdown digit!).
+    #     Threshold 11.0 catches ultra-dark navy/charcoal/maroon needles (e.g. [28,36,53] on [27,30,39]).
     if needle_angle is None and prev_rgb is not None and prev_rgb.shape == rgb.shape:
         diff_map = np.sum(np.abs(rgb - prev_rgb), axis=2)
         motion_score = np.zeros(360, dtype=np.int16)
-        for r in np.linspace(0.64 * R, 1.12 * R, 12):
+        for r in np.linspace(0.68 * R, 1.12 * R, 12):
             xs = np.clip(np.round(lcx + r * _FISH_COS).astype(int), 0, hw - 1)
             ys = np.clip(np.round(lcy + r * _FISH_SIN).astype(int), 0, hh - 1)
             hit_m = diff_map[ys, xs] >= 11.0
@@ -2104,8 +2105,8 @@ def detect_fishing_wheel(
         return (True, needle_angle, None, rgb)
 
     # 3) Universal target arc detection via pure RGB distance from median ring color!
-    #    Covers 0.84R .. 1.03R (tight around the real 1.00R ring so shirt/hat outside don't bleed in!)
-    ring_radii = np.linspace(0.84 * R, 1.03 * R, 12)
+    #    Covers 0.84R .. 1.05R (tight around the real 1.00R ring so shirt/hat outside don't bleed in!)
+    ring_radii = np.linspace(0.84 * R, 1.05 * R, 14)
     best_rgb = np.zeros((360, 3), dtype=np.float32)
     best_d_dark = np.full(360, -1.0, dtype=np.float32)
     thick_count = np.zeros(360, dtype=np.int16)
@@ -2116,7 +2117,7 @@ def detect_fishing_wheel(
         pix = rgb[ys, xs]
         ring_samples.append(pix)
         dd = np.sum(np.abs(pix - med_in), axis=1)
-        thick_count += (dd >= 60.0).astype(np.int16)
+        thick_count += (dd >= 55.0).astype(np.int16)
         upd = dd > best_d_dark
         best_d_dark = np.where(upd, dd, best_d_dark)
         best_rgb[upd] = pix[upd]
@@ -2143,7 +2144,16 @@ def detect_fishing_wheel(
             bridged[a] = True
 
     raw_runs = _find_circular_runs(bridged)
-    target_runs = [(st, ln) for (st, ln) in raw_runs if 14 <= ln <= 82]
+    # Reject short, low-contrast background bleed (e.g. hat/dock edge 15..25 deg with dist ~50-75)
+    # so muted teal/slate-blue target bars fall through to the geometric thickness detector!
+    target_runs = []
+    for st, ln in raw_runs:
+        if 28 <= ln <= 82:
+            target_runs.append((st, ln))
+        elif 14 <= ln < 28:
+            mean_d = float(np.mean([dist[(st + k) % 360] for k in range(ln)]))
+            if mean_d >= 95.0:
+                target_runs.append((st, ln))
 
     # If a bright hat/shirt merged with a pastel target arc into a run > 82 deg, re-threshold
     # tighter to split out the true 25..65 deg colored bar!
@@ -2178,7 +2188,7 @@ def detect_fishing_wheel(
             trim = 8
             target_runs = [((best_g[0] + trim) % 360, max(14, best_g[1] - trim * 2))]
 
-    # Geometric thickness fallback: even if the target arc is muted slate-blue (almost the
+    # Geometric thickness fallback: even if the target arc is muted teal/slate-blue (almost the
     # same RGB as the thin teal ring!), it is 2x thicker radially -> thick_count >= med + 2!
     if not target_runs:
         tc = thick_count.copy()
@@ -2188,11 +2198,16 @@ def detect_fishing_wheel(
                 tc[(na_int + d) % 360] = 0
         med_tc = float(np.median(tc))
         t_thick = tc >= max(4, int(round(med_tc)) + 2)
-        target_runs = [
+        thick_all = [
             (st, ln)
             for (st, ln) in _find_circular_runs(t_thick)
             if 14 <= ln <= 82
         ]
+        thick_wide = [r for r in thick_all if r[1] >= 22]
+        if thick_wide:
+            target_runs = [max(thick_wide, key=lambda run: run[1])]
+        elif thick_all:
+            target_runs = [max(thick_all, key=lambda run: run[1])]
 
     target_arc: tuple[float, float] | None = None
     if target_runs:
