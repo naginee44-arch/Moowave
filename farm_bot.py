@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.18"
+APP_VERSION = "2.5.19"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -4103,11 +4103,10 @@ class FarmBotHUD:
                         arc_start, arc_len = cached_arc
                         prev_hwnd = user32.GetForegroundWindow()
                         was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
-                        # Cross-monitor focus hop: sweet-spot +205ms lead with 5-deg inner margin
-                        # (and cap pred_omega <= 230 deg/s against 1-frame jitter spikes) so SPACE
-                        # lands right in the middle of the ~40-deg bar — neither early nor late!
-                        eff_lead_ms = lead_ms if was_in_fivem else (lead_ms + 205)
-                        margin = min(8.0 if was_in_fivem else 5.0, arc_len * 0.22)
+                        # Fast, snappy SPACE trigger (both in-focus and cross-monitor) while capping
+                        # pred_omega <= 230 deg/s so 1-frame jitter spikes never fire early.
+                        eff_lead_ms = (lead_ms + 25) if was_in_fivem else (lead_ms + 225)
+                        margin = min(4.0 if was_in_fivem else 3.0, arc_len * 0.18)
                         pred_omega = min(omega, 230.0)
                         pred_deg = (needle_deg + pred_omega * (eff_lead_ms / 1000.0)) % 360.0
                         if _angle_in_arc(pred_deg, arc_start, arc_len, margin=margin) or _angle_in_arc(
@@ -4121,8 +4120,8 @@ class FarmBotHUD:
                             prev_pos = get_cursor_pos() if not was_in_fivem else None
                             if not was_in_fivem and fivem_hwnd:
                                 focus_window(fivem_hwnd)
-                                time.sleep(0.045)
-                                send_space_key(hold=0.060, post_delay=0.010)
+                                time.sleep(0.032)
+                                send_space_key(hold=0.050, post_delay=0.008)
                                 if prev_hwnd and prev_hwnd != fivem_hwnd:
                                     focus_window(prev_hwnd)
                                 if prev_pos is not None:
