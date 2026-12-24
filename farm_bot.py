@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.30"
+APP_VERSION = "2.5.31"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -2037,7 +2037,7 @@ def _find_circular_runs(mask: "np.ndarray") -> list[tuple[int, int]]:
 def is_fishing_panel_visible(fivem_hwnd: int) -> bool:
     """
     Fast ~2ms BitBlt check for the 'WAVEVY CITY FISHING SYSTEM' panel on the bottom-left of FiveM:
-    checks for the dark navy card + glowing cyan EXP bar/text in x=0.015..0.155, y=0.52..0.78.
+    checks dark navy card + glowing cyan EXP bar + bright white header in x=0.018..0.153, y=0.53..0.78.
     """
     if not (HAS_CV2 and ImageGrab is not None and np is not None and fivem_hwnd):
         return False
@@ -2052,10 +2052,19 @@ def is_fishing_panel_visible(fivem_hwnd: int) -> bool:
     try:
         shot = ImageGrab.grab(bbox=(x0, y0, x0 + w, y0 + h), all_screens=True)
         arr = np.array(shot)
-        # Dark navy card interior (>=55% dark pixels) AND glowing cyan EXP bar/header (>=40 cyan px)
+        # 1) Dark navy card interior (>=55% dark pixels)
         dark_ratio = float(np.count_nonzero(np.max(arr, axis=2) < 62)) / max(1, arr.shape[0] * arr.shape[1])
-        cyan_px = int(np.count_nonzero((arr[:, :, 2] > 165) & (arr[:, :, 1] > 125) & (arr[:, :, 0] < 95)))
-        return dark_ratio >= 0.55 and cyan_px >= 40
+        # 2) Glowing cyan EXP bar / header in upper half (night water never has bright cyan here!)
+        top_half = arr[: max(1, arr.shape[0] // 2), :, :]
+        cyan_px = int(
+            np.count_nonzero((top_half[:, :, 2] > 165) & (top_half[:, :, 1] > 125) & (top_half[:, :, 0] < 95))
+        )
+        # 3) White 'FISHING SYSTEM' title pixels in top third
+        top_third = arr[: max(1, arr.shape[0] // 3), :, :]
+        white_px = int(
+            np.count_nonzero((top_third[:, :, 0] > 180) & (top_third[:, :, 1] > 180) & (top_third[:, :, 2] > 180))
+        )
+        return dark_ratio >= 0.55 and cyan_px >= 25 and white_px >= 35
     except Exception:
         return False
 
@@ -2066,14 +2075,17 @@ def _parse_bait_number(ocr_text: str) -> int | None:
         return None
     txt = ocr_text
     idx = txt.upper().find("BALANCE")
-    if idx != -1:
-        after = txt[idx + 7:]
-        nums = re.findall(r"(?<![xX×])\b(\d{1,5})\b", after)
-        if nums:
-            return int(nums[-1])
-    nums = re.findall(r"(?<![xX×])\b(\d{1,5})\b", txt)
+    segment = txt[idx + 7 :] if idx != -1 else txt
+    nums = re.findall(r"(?<![xX×])\b(\d{1,5})\b", segment)
     if nums:
         return int(nums[-1])
+    # Windows OCR often reads a single cyan '0' as 'O'/'o'/'Q'
+    if re.search(r"(?:[>»]|BALANCE)\s*[OoQ](?:\s|$)", txt, re.IGNORECASE):
+        return 0
+    if idx != -1:
+        nums_all = re.findall(r"(?<![xX×])\b(\d{1,5})\b", txt)
+        if nums_all:
+            return int(nums_all[-1])
     return None
 
 
@@ -4231,10 +4243,12 @@ class FarmBotHUD:
             consecutive_e_no_wheel += 1
 
             # Verify FISHING SYSTEM panel + read real bait count ('เหยื่อตกปลา > NNN')
-            if bool(self.fish_stop_enabled_var.get()) and panel_seen_while_fishing and not self.stop_event.is_set():
+            # Always check even if panel wasn't seen before (e.g. started bot when bait was already 0!)
+            if bool(self.fish_stop_enabled_var.get()) and not self.stop_event.is_set():
                 self.stop_event.wait(1.4)
                 if not self.stop_event.is_set():
                     if is_fishing_panel_visible(fivem_hwnd):
+                        panel_seen_while_fishing = True
                         consecutive_e_no_panel = 0
                         bait_now = read_fishing_bait_count(fivem_hwnd)
                         last_bait_read_ts = time.time()
@@ -4245,7 +4259,7 @@ class FarmBotHUD:
                                 self.stop_event.wait(0.8)
                                 if not self.stop_event.is_set():
                                     bait_chk2 = read_fishing_bait_count(fivem_hwnd)
-                                    if bait_chk2 == 0:
+                                    if bait_chk2 == 0 or not is_fishing_panel_visible(fivem_hwnd):
                                         self.root.after(
                                             0,
                                             lambda cnt=self.fish_run_count: self.stop_bot(
@@ -4258,8 +4272,8 @@ class FarmBotHUD:
                                 zero_bait_streak = 0
                     else:
                         consecutive_e_no_panel += 1
-                        # Only stop immediately as "เหยื่อหมด" if real bait count was already 0!
-                        if self.fish_bait_count == 0:
+                        # If last known bait was <= 1 and E failed to open fishing panel -> bait is definitely 0!
+                        if self.fish_bait_count is not None and self.fish_bait_count <= 1:
                             self.root.after(
                                 0,
                                 lambda cnt=self.fish_run_count: self.stop_bot(
@@ -4268,20 +4282,20 @@ class FarmBotHUD:
                                 ),
                             )
                             return True
-                        # If we know bait > 0, never falsely claim "เหยื่อหมด" after just 2 tries (could be focus/bag full)
-                        max_no_panel = 4 if (self.fish_bait_count is not None and self.fish_bait_count > 0) else 3
+                        # 2 consecutive failed E attempts when bait unknown (or 3 when bait > 1) -> stop!
+                        max_no_panel = 3 if (self.fish_bait_count is not None and self.fish_bait_count > 1) else 2
                         if consecutive_e_no_panel >= max_no_panel:
-                            if self.fish_bait_count is not None and self.fish_bait_count > 0:
+                            if self.fish_bait_count is not None and self.fish_bait_count > 1:
                                 msg = (
                                     f"⚠️ กด E ไม่เข้าโหมดตกปลา {consecutive_e_no_panel} ครั้งติด "
                                     f"(เหยื่อล่าสุดเหลือ {self.fish_bait_count} — กระเป๋าอาจเต็ม/หลุดจุดตก) -> หยุดบอท"
                                 )
                             else:
-                                msg = f"🎉 ไม่พบหน้าต่างตกปลาหลังกด E {consecutive_e_no_panel} ครั้ง (เหยื่อหมด / กระเป๋าเต็ม) -> หยุดบอทอัตโนมัติ!"
-                            self.root.after(0, lambda m=msg: self.stop_bot(m, "#f59e0b" if self.fish_bait_count else "#22c55e"))
+                                msg = f"🎉 เหยื่อหมด / กระเป๋าเต็ม (ตกได้ {self.fish_run_count} ตัว) -> หยุดบอทอัตโนมัติ!"
+                            self.root.after(0, lambda m=msg: self.stop_bot(m, "#f59e0b" if (self.fish_bait_count and self.fish_bait_count > 1) else "#22c55e"))
                             return True
-                        # Retry once right away (~1.5s later)
-                        self.stop_event.wait(1.5)
+                        # Retry once right away (~1.4s later)
+                        self.stop_event.wait(1.4)
                         if not self.stop_event.is_set() and not is_fishing_panel_visible(fivem_hwnd):
                             return _do_hold_e(
                                 f"🎣 กด E ไม่เข้าโหมดตกปลา (ลองซ้ำครั้งที่ {consecutive_e_no_panel + 1})...",
