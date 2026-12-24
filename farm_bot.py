@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.20"
+APP_VERSION = "2.5.21"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -3823,12 +3823,13 @@ class FarmBotHUD:
         invisible_streak = 0
         consecutive_e_no_wheel = 0
         consecutive_e_no_panel = 0
+        pending_return_after_space: tuple[int, tuple[int, int]] | None = None
         round_dbg: dict = {}
         prev_wheel_rgb = None
 
-        def _do_hold_e(reason: str, focus_wait: float = 0.65) -> bool:
+        def _do_hold_e(reason: str, focus_wait: float = 0.65, restore_after: bool = True) -> bool:
             """Hold E to cast. Returns True if auto-stop triggered (bait empty / bag full)."""
-            nonlocal last_e_ts, last_wheel_ts, consecutive_e_no_wheel, consecutive_e_no_panel
+            nonlocal last_e_ts, last_wheel_ts, consecutive_e_no_wheel, consecutive_e_no_panel, pending_return_after_space
             fivem_hwnd = (
                 self.last_fivem_hwnd
                 if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd))
@@ -3845,15 +3846,21 @@ class FarmBotHUD:
             if not was_in_fivem:
                 restore_window(fivem_hwnd)
                 focus_window(fivem_hwnd)
-                time.sleep(focus_wait)
+            if focus_wait > 0:
+                if self.stop_event.wait(focus_wait):
+                    return False
             send_hold_e(hold=1.55)
-            if not was_in_fivem:
-                time.sleep(0.08)
-                if prev_hwnd and prev_hwnd != fivem_hwnd:
-                    focus_window(prev_hwnd)
-                user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
-                time.sleep(0.015)
-                user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+            if restore_after:
+                if not was_in_fivem:
+                    time.sleep(0.08)
+                    if prev_hwnd and prev_hwnd != fivem_hwnd:
+                        focus_window(prev_hwnd)
+                    user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+                    time.sleep(0.015)
+                    user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+            else:
+                if not was_in_fivem:
+                    pending_return_after_space = (prev_hwnd, prev_pos)
             last_e_ts = time.time()
             last_wheel_ts = last_e_ts
             consecutive_e_no_wheel += 1
@@ -3883,13 +3890,16 @@ class FarmBotHUD:
             self._set_status("🎣 กด E ค้างเหวี่ยงเบ็ดแล้ว! กำลังรอวงตกปลาขึ้น...", "#4ade80")
             return False
 
-        # Immediately focus FiveM briefly, hold E (1.55s) to enter fishing, then restore cursor!
+        # On bot start: focus FiveM -> wait 2s -> Hold E -> keep focus until first SPACE finishes -> restore mouse!
         if not self.stop_event.is_set():
-            time.sleep(0.25)  # let Start button click finish cleanly
             cx0, cy0, rad0 = self.fish_overlay.get_wheel_circle()
             vis0, _, _, _ = detect_fishing_wheel(cx0, cy0, rad0, sat_thresh=int(self.fish_sat_var.get()))
             if not vis0:
-                if _do_hold_e("🎣 เริ่มบอทตกปลา -> โฟกัส FiveM แล้วกด E ค้างเหวี่ยงเบ็ด...", focus_wait=0.65):
+                if _do_hold_e(
+                    "🎣 โฟกัสจอเกมแล้ว -> รอ 2 วิ กด E ค้าง (จะคืนเมาส์หลังกด SPACE เสร็จ)...",
+                    focus_wait=2.0,
+                    restore_after=False,
+                ):
                     return
 
         while not self.stop_event.is_set():
@@ -4107,6 +4117,15 @@ class FarmBotHUD:
                                     user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
                             else:
                                 send_space_key(hold=0.045, post_delay=0.020)
+                                if pending_return_after_space is not None:
+                                    ret_hwnd, ret_pos = pending_return_after_space
+                                    pending_return_after_space = None
+                                    ret_title = get_window_title(ret_hwnd).lower()
+                                    if ret_hwnd and ret_hwnd != fivem_hwnd and "moowave" not in ret_title:
+                                        focus_window(ret_hwnd)
+                                    user32.SetCursorPos(int(ret_pos[0]), int(ret_pos[1]))
+                                    time.sleep(0.015)
+                                    user32.SetCursorPos(int(ret_pos[0]), int(ret_pos[1]))
                             last_press_ts = time.time()
                             pressed_this_wheel = True
                             post_space_check_ts = last_press_ts + 2.2
