@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.21"
+APP_VERSION = "2.5.22"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -290,13 +290,20 @@ def restore_window(hwnd):
 
 
 def focus_window(hwnd):
-    """Bring hwnd to foreground reliably using AttachThreadInput."""
+    """
+    Bring hwnd to foreground reliably using AllowSetForegroundWindow + AttachThreadInput,
+    with a verified fallback when switching directly away from MooWave's own Tk window.
+    """
     if not hwnd:
         return
     try:
         fg = user32.GetForegroundWindow()
         if fg == hwnd:
             return
+        try:
+            user32.AllowSetForegroundWindow(0xFFFFFFFF)
+        except Exception:
+            pass
         cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
         fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
         tgt_tid = user32.GetWindowThreadProcessId(hwnd, None)
@@ -304,11 +311,25 @@ def focus_window(hwnd):
             user32.AttachThreadInput(cur_tid, fg_tid, True)
         if tgt_tid and tgt_tid != cur_tid:
             user32.AttachThreadInput(cur_tid, tgt_tid, True)
+        if fg_tid and tgt_tid and fg_tid != tgt_tid:
+            user32.AttachThreadInput(fg_tid, tgt_tid, True)
+        user32.BringWindowToTop(hwnd)
         user32.SetForegroundWindow(hwnd)
+        if fg_tid and tgt_tid and fg_tid != tgt_tid:
+            user32.AttachThreadInput(fg_tid, tgt_tid, False)
         if fg_tid and fg_tid != cur_tid:
             user32.AttachThreadInput(cur_tid, fg_tid, False)
         if tgt_tid and tgt_tid != cur_tid:
             user32.AttachThreadInput(cur_tid, tgt_tid, False)
+
+        # Verify: if Windows still kept focus on MooWave's own window, click FiveM's top title bar
+        # harmlessly (and immediately restore cursor) to guarantee foreground activation!
+        if user32.GetForegroundWindow() != hwnd:
+            rect = get_window_rect(hwnd)
+            if rect:
+                fx, fy, fw, _fh = rect
+                saved_pos = get_cursor_pos()
+                click_at(fx + fw // 2, fy + 12, rest_pos=saved_pos, pre=0.01, hold=0.02, post=0.01)
     except Exception:
         pass
 
@@ -3890,8 +3911,9 @@ class FarmBotHUD:
             self._set_status("🎣 กด E ค้างเหวี่ยงเบ็ดแล้ว! กำลังรอวงตกปลาขึ้น...", "#4ade80")
             return False
 
-        # On bot start: focus FiveM -> wait 2s -> Hold E -> keep focus until first SPACE finishes -> restore mouse!
+        # On bot start: let Start button click release cleanly (0.18s), then focus FiveM -> wait 2s -> Hold E -> keep focus until first SPACE finishes -> restore mouse!
         if not self.stop_event.is_set():
+            time.sleep(0.18)
             cx0, cy0, rad0 = self.fish_overlay.get_wheel_circle()
             vis0, _, _, _ = detect_fishing_wheel(cx0, cy0, rad0, sat_thresh=int(self.fish_sat_var.get()))
             if not vis0:
