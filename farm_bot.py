@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.27"
+APP_VERSION = "2.5.28"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -332,6 +332,59 @@ def focus_window(hwnd):
                 click_at(fx + fw // 2, fy + 16, rest_pos=saved_pos, pre=0.012, hold=0.025, post=0.012)
     except Exception:
         pass
+
+
+def fast_focus_space_hop(fivem_hwnd: int, prev_hwnd: int):
+    """
+    Ultra-fast (~42ms total), ZERO-mouse-move atomic focus hop for cross-monitor fishing SPACE:
+    keeps AttachThreadInput attached across Focus(FiveM) -> SPACE -> Focus(prev) so the user
+    barely feels any interruption and the cursor never jumps across monitors.
+    """
+    if not fivem_hwnd:
+        return
+    prev_pos = get_cursor_pos()
+    cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+    fg_tid = user32.GetWindowThreadProcessId(prev_hwnd, None) if prev_hwnd else 0
+    tgt_tid = user32.GetWindowThreadProcessId(fivem_hwnd, None)
+    att_cf = att_ct = att_ft = False
+    try:
+        try:
+            user32.AllowSetForegroundWindow(0xFFFFFFFF)
+        except Exception:
+            pass
+        if fg_tid and fg_tid != cur_tid:
+            att_cf = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+        if tgt_tid and tgt_tid != cur_tid:
+            att_ct = bool(user32.AttachThreadInput(cur_tid, tgt_tid, True))
+        if fg_tid and tgt_tid and fg_tid != tgt_tid:
+            att_ft = bool(user32.AttachThreadInput(fg_tid, tgt_tid, True))
+
+        user32.SetForegroundWindow(fivem_hwnd)
+        if user32.GetForegroundWindow() != fivem_hwnd:
+            user32.BringWindowToTop(fivem_hwnd)
+            user32.SetForegroundWindow(fivem_hwnd)
+
+        time.sleep(0.012)
+        send_space_key(hold=0.028, post_delay=0.002)
+
+        if prev_hwnd and prev_hwnd != fivem_hwnd:
+            user32.SetForegroundWindow(prev_hwnd)
+    except Exception:
+        pass
+    finally:
+        try:
+            if att_ft:
+                user32.AttachThreadInput(fg_tid, tgt_tid, False)
+            if att_cf:
+                user32.AttachThreadInput(cur_tid, fg_tid, False)
+            if att_ct:
+                user32.AttachThreadInput(cur_tid, tgt_tid, False)
+        except Exception:
+            pass
+        # Only re-pin cursor if FiveM pulled it away
+        cur_pos = get_cursor_pos()
+        if abs(cur_pos[0] - prev_pos[0]) > 4 or abs(cur_pos[1] - prev_pos[1]) > 4:
+            user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
 
 
 def set_click_through(window: tk.Toplevel, enabled: bool):
@@ -4465,7 +4518,7 @@ class FarmBotHUD:
                         was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
                         # Fast, snappy SPACE trigger (both in-focus and cross-monitor) while capping
                         # pred_omega <= 230 deg/s so 1-frame jitter spikes never fire early.
-                        eff_lead_ms = (lead_ms + 25) if was_in_fivem else (lead_ms + 240)
+                        eff_lead_ms = (lead_ms + 25) if was_in_fivem else (lead_ms + 195)
                         margin = min(4.0 if was_in_fivem else 3.0, arc_len * 0.18)
                         pred_omega = min(omega, 230.0)
                         pred_deg = (needle_deg + pred_omega * (eff_lead_ms / 1000.0)) % 360.0
@@ -4480,17 +4533,8 @@ class FarmBotHUD:
                                 if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd))
                                 else find_fivem_window()
                             )
-                            prev_pos = get_cursor_pos() if not was_in_fivem else None
                             if not was_in_fivem and fivem_hwnd:
-                                focus_window(fivem_hwnd)
-                                time.sleep(0.022)
-                                send_space_key(hold=0.048, post_delay=0.006)
-                                if prev_hwnd and prev_hwnd != fivem_hwnd:
-                                    focus_window(prev_hwnd)
-                                if prev_pos is not None:
-                                    user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
-                                    time.sleep(0.012)
-                                    user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+                                fast_focus_space_hop(fivem_hwnd, prev_hwnd)
                             else:
                                 send_space_key(hold=0.045, post_delay=0.020)
                                 if pending_return_after_space is not None:
