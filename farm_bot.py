@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.26"
+APP_VERSION = "2.5.27"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -329,7 +329,7 @@ def focus_window(hwnd):
             if rect:
                 fx, fy, fw, _fh = rect
                 saved_pos = get_cursor_pos()
-                click_at(fx + fw // 2, fy + 12, rest_pos=saved_pos, pre=0.002, hold=0.008, post=0.002)
+                click_at(fx + fw // 2, fy + 16, rest_pos=saved_pos, pre=0.012, hold=0.025, post=0.012)
     except Exception:
         pass
 
@@ -4033,6 +4033,34 @@ class FarmBotHUD:
                 lambda c=self.fish_run_count, b=val: self.count_lbl.config(text=f"ตกแล้ว {c} | เหยื่อ {b}"),
             )
 
+        def _focus_fivem_reliable(hwnd: int):
+            """Switch foreground to FiveM from MooWave's own Tk main thread first (Windows allows
+            the foreground thread to hand off focus unconditionally!), then verify with focus_window."""
+            if not hwnd:
+                return
+            done_ev = threading.Event()
+
+            def _ui_focus():
+                try:
+                    user32.AllowSetForegroundWindow(0xFFFFFFFF)
+                    if user32.IsIconic(hwnd):
+                        user32.ShowWindow(hwnd, SW_RESTORE)
+                    user32.BringWindowToTop(hwnd)
+                    user32.SetForegroundWindow(hwnd)
+                except Exception:
+                    pass
+                finally:
+                    done_ev.set()
+
+            try:
+                self.root.after(0, _ui_focus)
+                done_ev.wait(0.25)
+            except Exception:
+                pass
+            if user32.GetForegroundWindow() != hwnd:
+                restore_window(hwnd)
+                focus_window(hwnd)
+
         def _do_hold_e(reason: str, focus_wait: float = 0.65, restore_after: bool = True) -> bool:
             """Hold E to cast. Returns True if auto-stop triggered (bait empty / bag full)."""
             nonlocal last_e_ts, last_wheel_ts, consecutive_e_no_wheel, consecutive_e_no_panel
@@ -4051,11 +4079,14 @@ class FarmBotHUD:
             was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
             self._set_status(reason, "#38bdf8")
             if not was_in_fivem:
-                restore_window(fivem_hwnd)
-                focus_window(fivem_hwnd)
+                _focus_fivem_reliable(fivem_hwnd)
             if focus_wait > 0:
                 if self.stop_event.wait(focus_wait):
                     return False
+            # Re-verify FiveM still has focus right before holding E
+            if user32.GetForegroundWindow() != fivem_hwnd:
+                _focus_fivem_reliable(fivem_hwnd)
+                time.sleep(0.05)
             send_hold_e(hold=1.55)
             if restore_after:
                 if not was_in_fivem:
@@ -4153,6 +4184,27 @@ class FarmBotHUD:
                 auto_e = True
                 lv_now = max(1, min(5, int(self.fish_level_var.get())))
                 idle_e_sec = FISH_LEVEL_BASE_SEC.get(lv_now, 12) + 6
+                now = time.time()
+
+                # ALWAYS auto-locate the exact pixel-perfect circle with OpenCV first whenever
+                # auto_circle is not yet locked — never rely on a rough 0.50/0.50 guess!
+                if auto_circle is None and (now - last_auto_scan_ts) >= 0.06:
+                    last_auto_scan_ts = now
+                    fh_scan = (
+                        self.last_fivem_hwnd
+                        if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd))
+                        else find_fivem_window()
+                    )
+                    if fh_scan:
+                        found_circle = auto_locate_fishing_wheel(fh_scan)
+                        if found_circle is not None:
+                            auto_circle = found_circle
+                            auto_circle_frect = get_window_rect(fh_scan)
+                            cx, cy, radius = found_circle
+                            prev_wheel_rgb = None
+                            prev_needle = None
+                            cached_arc = None
+                            cached_arc_hits = 0
 
                 # Once target arc is confirmed for 2 frames, skip ring scan for 2x faster needle tracking!
                 need_target = (cached_arc is None) or (cached_arc_hits < 2)
@@ -4168,32 +4220,30 @@ class FarmBotHUD:
                 )
                 now = time.time()
 
-                # Auto-locate fishing wheel circle via OpenCV if not yet locked (or if not visible)
-                if not visible and wheel_seen_start == 0.0 and (auto_circle is None or (now - last_wheel_ts) >= 5.0):
-                    if (now - last_auto_scan_ts) >= 0.09:
-                        last_auto_scan_ts = now
-                        fh_scan = (
-                            self.last_fivem_hwnd
-                            if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd))
-                            else find_fivem_window()
-                        )
-                        if fh_scan:
-                            found_circle = auto_locate_fishing_wheel(fh_scan)
-                            if found_circle is not None:
-                                auto_circle = found_circle
-                                auto_circle_frect = get_window_rect(fh_scan)
-                                cx, cy, radius = found_circle
-                                visible, needle_deg, arc, cur_rgb = detect_fishing_wheel(
-                                    cx,
-                                    cy,
-                                    radius,
-                                    sat_thresh=sat_thresh,
-                                    need_target=True,
-                                    debug_out=round_dbg,
-                                    prev_rgb=None,
-                                    prev_needle_hint=None,
-                                )
-                                now = time.time()
+                # If wheel suddenly appeared on fallback BEFORE auto_circle was locked, immediately lock exact center!
+                if visible and auto_circle is None:
+                    fh_scan = (
+                        self.last_fivem_hwnd
+                        if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd))
+                        else find_fivem_window()
+                    )
+                    if fh_scan:
+                        found_circle = auto_locate_fishing_wheel(fh_scan)
+                        if found_circle is not None:
+                            auto_circle = found_circle
+                            auto_circle_frect = get_window_rect(fh_scan)
+                            cx, cy, radius = found_circle
+                            visible, needle_deg, arc, cur_rgb = detect_fishing_wheel(
+                                cx,
+                                cy,
+                                radius,
+                                sat_thresh=sat_thresh,
+                                need_target=True,
+                                debug_out=round_dbg,
+                                prev_rgb=None,
+                                prev_needle_hint=None,
+                            )
+                            now = time.time()
 
                 prev_wheel_rgb = cur_rgb if visible else None
 
