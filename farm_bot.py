@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.22"
+APP_VERSION = "2.5.23"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -1944,6 +1944,50 @@ def is_fishing_panel_visible(fivem_hwnd: int) -> bool:
         return False
 
 
+def _parse_bait_number(ocr_text: str) -> int | None:
+    """Extract the bait count integer from the 'YOUR BALANCE / เหยื่อตกปลา > NNN' OCR band."""
+    if not ocr_text:
+        return None
+    txt = ocr_text
+    idx = txt.upper().find("BALANCE")
+    if idx != -1:
+        after = txt[idx + 7:]
+        nums = re.findall(r"(?<![xX×])\b(\d{1,5})\b", after)
+        if nums:
+            return int(nums[-1])
+    nums = re.findall(r"(?<![xX×])\b(\d{1,5})\b", txt)
+    if nums:
+        return int(nums[-1])
+    return None
+
+
+def read_fishing_bait_count(fivem_hwnd: int) -> int | None:
+    """
+    Read the actual bait count ('เหยื่อตกปลา > 268') directly from the FISHING SYSTEM panel
+    using the persistent Windows WinRT OCR worker (~40ms).
+    Returns an int (e.g. 268, 0) when readable, or None if panel is closed / unreadable.
+    """
+    if not fivem_hwnd or not is_fishing_panel_visible(fivem_hwnd):
+        return None
+    frect = get_window_rect(fivem_hwnd)
+    if not frect:
+        return None
+    fx, fy, fw, fh = frect
+    x0 = int(fx + fw * 0.018)
+    y0 = int(fy + fh * 0.745)
+    w = max(80, int(fw * 0.152))
+    h = max(36, int(fh * 0.082))
+    try:
+        txt = read_text_from_screen(x0, y0, w, h, invert=False)
+        val = _parse_bait_number(txt)
+        if val is not None:
+            return val
+        txt_inv = read_text_from_screen(x0, y0, w, h, invert=True)
+        return _parse_bait_number(txt_inv)
+    except Exception:
+        return None
+
+
 def _angle_in_arc(angle: float, start: float, length: float, margin: float = 0.0) -> bool:
     """Return True if angle (0..360) lies inside circular arc [start+margin, start+length-margin]."""
     eff_len = length - 2.0 * margin
@@ -2490,6 +2534,7 @@ class FarmBotHUD:
         self.fish_stop_enabled_var = tk.BooleanVar(value=True)
         self.fish_stop_limit_var = tk.IntVar(value=300)
         self.fish_run_count = 0
+        self.fish_bait_count: int | None = None
         self.next_timer_ts = 0.0
         self.last_ocr_attempt = 0.0
         self.ocr_in_progress = False
@@ -2888,7 +2933,7 @@ class FarmBotHUD:
 
         tk.Checkbutton(
             r_fish2,
-            text="หยุดบอทอัตโนมัติเมื่อเหยื่อหมด / กระเป๋าเต็ม (ตรวจจับเอง ไม่ต้องใส่เลข)",
+            text="หยุดบอทอัตโนมัติเมื่อเหยื่อหมด (อ่านเลขเหยื่อจากหน้าต่างตกปลา = 0)",
             variable=self.fish_stop_enabled_var,
             command=self._save_config,
             bg="#111827",
@@ -3042,7 +3087,10 @@ class FarmBotHUD:
                 self._log_lines = self._log_lines[-4:]
             self.log_lbl.config(text="\n".join(self._log_lines))
             if self.mode_var.get() == "fish":
-                self.count_lbl.config(text=f"ตกแล้ว {self.fish_run_count}")
+                if self.fish_bait_count is not None:
+                    self.count_lbl.config(text=f"ตกแล้ว {self.fish_run_count} | เหยื่อ {self.fish_bait_count}")
+                else:
+                    self.count_lbl.config(text=f"ตกแล้ว {self.fish_run_count}")
             else:
                 self.count_lbl.config(text=f"กดแล้ว {self.click_count}")
 
@@ -3758,6 +3806,7 @@ class FarmBotHUD:
             time.sleep(0.05)
             self._save_config()
             self.fish_run_count = 0
+            self.fish_bait_count = None
             self.running = True
             self.stop_event.clear()
             self.start_btn.config(text="⏹ หยุดบอท", bg="#dc2626", activebackground="#b91c1c")
@@ -3844,13 +3893,23 @@ class FarmBotHUD:
         invisible_streak = 0
         consecutive_e_no_wheel = 0
         consecutive_e_no_panel = 0
+        last_bait_read_ts = 0.0
+        zero_bait_streak = 0
         pending_return_after_space: tuple[int, tuple[int, int]] | None = None
         round_dbg: dict = {}
         prev_wheel_rgb = None
 
+        def _update_bait_badge(val: int):
+            self.fish_bait_count = val
+            self.root.after(
+                0,
+                lambda c=self.fish_run_count, b=val: self.count_lbl.config(text=f"ตกแล้ว {c} | เหยื่อ {b}"),
+            )
+
         def _do_hold_e(reason: str, focus_wait: float = 0.65, restore_after: bool = True) -> bool:
             """Hold E to cast. Returns True if auto-stop triggered (bait empty / bag full)."""
-            nonlocal last_e_ts, last_wheel_ts, consecutive_e_no_wheel, consecutive_e_no_panel, pending_return_after_space
+            nonlocal last_e_ts, last_wheel_ts, consecutive_e_no_wheel, consecutive_e_no_panel
+            nonlocal pending_return_after_space, last_bait_read_ts, zero_bait_streak
             fivem_hwnd = (
                 self.last_fivem_hwnd
                 if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd))
@@ -3886,28 +3945,63 @@ class FarmBotHUD:
             last_wheel_ts = last_e_ts
             consecutive_e_no_wheel += 1
 
-            # Fast auto-detect bait empty / bag full: if FISHING SYSTEM panel was seen earlier
-            # in this session, check whether it reopened after holding E!
+            # Verify FISHING SYSTEM panel + read real bait count ('เหยื่อตกปลา > NNN')
             if bool(self.fish_stop_enabled_var.get()) and panel_seen_while_fishing and not self.stop_event.is_set():
                 self.stop_event.wait(1.4)
                 if not self.stop_event.is_set():
                     if is_fishing_panel_visible(fivem_hwnd):
                         consecutive_e_no_panel = 0
+                        bait_now = read_fishing_bait_count(fivem_hwnd)
+                        last_bait_read_ts = time.time()
+                        if bait_now is not None:
+                            _update_bait_badge(bait_now)
+                            if bait_now == 0:
+                                zero_bait_streak += 1
+                                self.stop_event.wait(0.8)
+                                if not self.stop_event.is_set():
+                                    bait_chk2 = read_fishing_bait_count(fivem_hwnd)
+                                    if bait_chk2 == 0:
+                                        self.root.after(
+                                            0,
+                                            lambda cnt=self.fish_run_count: self.stop_bot(
+                                                f"🎉 เหยื่อหมดแล้ว (เหลือ 0) — ตกได้ {cnt} ตัว -> หยุดบอทอัตโนมัติ!",
+                                                "#22c55e",
+                                            ),
+                                        )
+                                        return True
+                            else:
+                                zero_bait_streak = 0
                     else:
                         consecutive_e_no_panel += 1
-                        if consecutive_e_no_panel >= 2:
+                        # Only stop immediately as "เหยื่อหมด" if real bait count was already 0!
+                        if self.fish_bait_count == 0:
                             self.root.after(
                                 0,
                                 lambda cnt=self.fish_run_count: self.stop_bot(
-                                    f"🎉 เหยื่อหมด / กระเป๋าเต็ม (ตกได้ {cnt} ตัว) -> หยุดบอทอัตโนมัติ!",
+                                    f"🎉 เหยื่อหมดแล้ว (เหลือ 0) — ตกได้ {cnt} ตัว -> หยุดบอทอัตโนมัติ!",
                                     "#22c55e",
                                 ),
                             )
                             return True
-                        # Retry once right away (~1.5s later) to confirm bait is truly empty
+                        # If we know bait > 0, never falsely claim "เหยื่อหมด" after just 2 tries (could be focus/bag full)
+                        max_no_panel = 4 if (self.fish_bait_count is not None and self.fish_bait_count > 0) else 3
+                        if consecutive_e_no_panel >= max_no_panel:
+                            if self.fish_bait_count is not None and self.fish_bait_count > 0:
+                                msg = (
+                                    f"⚠️ กด E ไม่เข้าโหมดตกปลา {consecutive_e_no_panel} ครั้งติด "
+                                    f"(เหยื่อล่าสุดเหลือ {self.fish_bait_count} — กระเป๋าอาจเต็ม/หลุดจุดตก) -> หยุดบอท"
+                                )
+                            else:
+                                msg = f"🎉 ไม่พบหน้าต่างตกปลาหลังกด E {consecutive_e_no_panel} ครั้ง (เหยื่อหมด / กระเป๋าเต็ม) -> หยุดบอทอัตโนมัติ!"
+                            self.root.after(0, lambda m=msg: self.stop_bot(m, "#f59e0b" if self.fish_bait_count else "#22c55e"))
+                            return True
+                        # Retry once right away (~1.5s later)
                         self.stop_event.wait(1.5)
                         if not self.stop_event.is_set() and not is_fishing_panel_visible(fivem_hwnd):
-                            return _do_hold_e("🎣 กด E ไม่เข้าโหมดตกปลา (ลองซ้ำอีกครั้งเพื่อยืนยันว่าเหยื่อหมด)...", focus_wait=0.55)
+                            return _do_hold_e(
+                                f"🎣 กด E ไม่เข้าโหมดตกปลา (ลองซ้ำครั้งที่ {consecutive_e_no_panel + 1})...",
+                                focus_wait=0.55,
+                            )
             self._set_status("🎣 กด E ค้างเหวี่ยงเบ็ดแล้ว! กำลังรอวงตกปลาขึ้น...", "#4ade80")
             return False
 
@@ -4050,17 +4144,56 @@ class FarmBotHUD:
                                     last_wheel_ts = time.time()
                                     continue
 
+                    # Periodically read real bait count ('เหยื่อตกปลา > NNN') between wheels (never during active wheel!)
+                    if (now - last_bait_read_ts) >= 4.0:
+                        last_bait_read_ts = now
+                        fh_bait = (
+                            self.last_fivem_hwnd
+                            if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd))
+                            else find_fivem_window()
+                        )
+                        if fh_bait and is_fishing_panel_visible(fh_bait):
+                            panel_seen_while_fishing = True
+                            bait_val = read_fishing_bait_count(fh_bait)
+                            if bait_val is not None:
+                                _update_bait_badge(bait_val)
+                                if bait_val == 0:
+                                    zero_bait_streak += 1
+                                    if bool(self.fish_stop_enabled_var.get()) and zero_bait_streak >= 2:
+                                        self.root.after(
+                                            0,
+                                            lambda cnt=self.fish_run_count: self.stop_bot(
+                                                f"🎉 เหยื่อหมดแล้ว (เหลือ 0) — ตกได้ {cnt} ตัว -> หยุดบอทอัตโนมัติ!",
+                                                "#22c55e",
+                                            ),
+                                        )
+                                        return
+                                else:
+                                    zero_bait_streak = 0
+
                     # If no wheel appeared for idle_e_sec (e.g. missed SPACE and exited fishing), hold E to re-enter!
                     if auto_e and (now - last_wheel_ts) >= idle_e_sec and (now - last_e_ts) >= idle_e_sec:
-                        if bool(self.fish_stop_enabled_var.get()) and consecutive_e_no_wheel >= 2:
-                            self.root.after(
-                                0,
-                                lambda cnt=self.fish_run_count: self.stop_bot(
-                                    f"🎉 เหยื่อหมด / กระเป๋าเต็ม (ตกได้ {cnt} ตัว) -> หยุดบอทอัตโนมัติ!",
-                                    "#22c55e",
-                                ),
-                            )
-                            return
+                        if bool(self.fish_stop_enabled_var.get()):
+                            if self.fish_bait_count == 0 and consecutive_e_no_wheel >= 1:
+                                self.root.after(
+                                    0,
+                                    lambda cnt=self.fish_run_count: self.stop_bot(
+                                        f"🎉 เหยื่อหมดแล้ว (เหลือ 0) — ตกได้ {cnt} ตัว -> หยุดบอทอัตโนมัติ!",
+                                        "#22c55e",
+                                    ),
+                                )
+                                return
+                            max_idle_e = 4 if (self.fish_bait_count is not None and self.fish_bait_count > 0) else 3
+                            if consecutive_e_no_wheel >= max_idle_e:
+                                if self.fish_bait_count is not None and self.fish_bait_count > 0:
+                                    msg = (
+                                        f"⚠️ ไม่พบวงตกปลาหลังกด E {consecutive_e_no_wheel} ครั้งติด "
+                                        f"(เหยื่อล่าสุดเหลือ {self.fish_bait_count} — กระเป๋าอาจเต็ม/หลุดจุดตก) -> หยุดบอท"
+                                    )
+                                else:
+                                    msg = f"🎉 เหยื่อหมด / กระเป๋าเต็ม (ตกได้ {self.fish_run_count} ตัว) -> หยุดบอทอัตโนมัติ!"
+                                self.root.after(0, lambda m=msg: self.stop_bot(m, "#f59e0b" if self.fish_bait_count else "#22c55e"))
+                                return
                         if _do_hold_e(f"🎣 ไม่พบวงตกปลาเกิน {idle_e_sec} วิ -> กด E ค้างเข้าตกปลาใหม่..."):
                             return
                     self.stop_event.wait(0.05)
