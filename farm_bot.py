@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.25"
+APP_VERSION = "2.5.26"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -2023,6 +2023,112 @@ def _log_fishing_event(record: dict, miss_shot=None):
         pass
 
 
+def auto_locate_fishing_wheel(fivem_hwnd: int) -> tuple[int, int, int] | None:
+    """
+    Automatically locate the Wavevy fishing skill-check circle (cx, cy, radius)
+    anywhere near the center of the FiveM window — zero manual circle alignment needed!
+    Detects the signature teal-cyan ring (~[54,94,108]) + dark interior + white 'SPACE' text.
+    """
+    if not (HAS_CV2 and cv2 is not None and ImageGrab is not None and np is not None and fivem_hwnd):
+        return None
+    frect = get_window_rect(fivem_hwnd)
+    if not frect:
+        return None
+    fx, fy, fw, fh = frect
+    x0 = int(fx + fw * 0.30)
+    y0 = int(fy + fh * 0.30)
+    w = max(120, int(fw * 0.40))
+    h = max(120, int(fh * 0.40))
+    try:
+        shot = ImageGrab.grab(bbox=(x0, y0, x0 + w, y0 + h), all_screens=True)
+        rgb = np.array(shot, dtype=np.float32)
+    except Exception:
+        return None
+
+    hh, hw = rgb.shape[:2]
+    if hh < 60 or hw < 60:
+        return None
+
+    r_ch = rgb[:, :, 0]
+    g_ch = rgb[:, :, 1]
+    b_ch = rgb[:, :, 2]
+    teal = (
+        (b_ch >= 75.0) & (b_ch <= 165.0)
+        & (g_ch >= 65.0) & (g_ch <= 155.0)
+        & (r_ch >= 20.0) & (r_ch <= 95.0)
+        & (b_ch >= r_ch + 20.0)
+        & (g_ch >= r_ch + 12.0)
+        & (np.abs(b_ch - g_ch) <= 35.0)
+    )
+    if int(np.count_nonzero(teal)) < 60:
+        return None
+
+    mask_u8 = cv2.GaussianBlur((teal.astype(np.uint8) * 255), (5, 5), 1.2)
+    min_r = max(24, int(fh * 0.042))
+    max_r = max(min_r + 12, int(fh * 0.125))
+    circles = cv2.HoughCircles(
+        mask_u8,
+        cv2.HOUGH_GRADIENT,
+        dp=1.2,
+        minDist=36,
+        param1=80,
+        param2=16,
+        minRadius=min_r,
+        maxRadius=max_r,
+    )
+    if circles is None or len(circles[0]) == 0:
+        return None
+
+    best_cand: tuple[float, int, int, int] | None = None
+    cos72 = _FISH_COS[::5]
+    sin72 = _FISH_SIN[::5]
+    cos36 = _FISH_COS[::10]
+    sin36 = _FISH_SIN[::10]
+
+    for ccx, ccy, cr in circles[0][:8]:
+        ccx_f, ccy_f, cr_f = float(ccx), float(ccy), float(cr)
+        if ccx_f - cr_f < 2 or ccx_f + cr_f >= hw - 2 or ccy_f - cr_f < 2 or ccy_f + cr_f >= hh - 2:
+            continue
+
+        # 1) Verify teal ring coverage along circumference (real wheel has ~70-88% teal ring)
+        hits = np.zeros(len(cos72), dtype=bool)
+        for rr in (cr_f * 0.96, cr_f, cr_f * 1.04):
+            xs = np.clip(np.round(ccx_f + rr * cos72).astype(int), 0, hw - 1)
+            ys = np.clip(np.round(ccy_f + rr * sin72).astype(int), 0, hh - 1)
+            hits |= teal[ys, xs]
+        teal_cov = float(np.count_nonzero(hits)) / float(len(cos72))
+        if teal_cov < 0.42:
+            continue
+
+        # 2) Verify dark interior circle
+        ixs = np.clip(np.round(ccx_f + 0.56 * cr_f * cos36).astype(int), 0, hw - 1)
+        iys = np.clip(np.round(ccy_f + 0.56 * cr_f * sin36).astype(int), 0, hh - 1)
+        inner_pix = rgb[iys, ixs]
+        dark_cov = float(np.count_nonzero(np.max(inner_pix, axis=1) < 88.0)) / float(len(cos36))
+        if dark_cov < 0.68:
+            continue
+
+        # 3) Verify crisp white 'SPACE' text at center
+        tx0 = max(0, int(ccx_f - 0.42 * cr_f))
+        tx1 = min(hw, int(ccx_f + 0.42 * cr_f))
+        ty0 = max(0, int(ccy_f - 0.20 * cr_f))
+        ty1 = min(hh, int(ccy_f + 0.20 * cr_f))
+        c_rgb = rgb[ty0:ty1, tx0:tx1]
+        c_max = np.max(c_rgb, axis=2)
+        c_min = np.min(c_rgb, axis=2)
+        white_px = int(np.count_nonzero((c_max >= 195.0) & ((c_max - c_min) < 42.0)))
+        if white_px < 20 or white_px > 400:
+            continue
+
+        score = teal_cov + 0.5 * dark_cov
+        if best_cand is None or score > best_cand[0]:
+            best_cand = (score, int(x0 + round(ccx_f)), int(y0 + round(ccy_f)), int(round(cr_f)))
+
+    if best_cand is None:
+        return None
+    return (best_cand[1], best_cand[2], best_cand[3])
+
+
 def detect_fishing_wheel(
     cx: int,
     cy: int,
@@ -3232,11 +3338,12 @@ class FarmBotHUD:
             self.overlay.win.withdraw()
             self.hunger_overlay.set_visible(bool(self.auto_eat_var.get()))
             self._snap_fish_to_fivem()
-            self.fish_overlay.set_visible(True)
-            self.fish_overlay.set_locked(False)
+            # Auto-detect fishing wheel: hide manual circle overlay so it never clutters the game!
+            self.fish_overlay.set_visible(False)
+            self.fish_overlay.set_locked(True)
             self.hunger_overlay.set_locked(False)
             self.lock_btn.config(text="🔓 จัดวางกรอบ", bg="#1e293b", fg="#e2e8f0")
-            self._set_status("โหมดตกปลา — วงกลมผูกตามกรอบ FiveM อัตโนมัติ (รองรับกินข้าวเองด้วย!)", "#38bdf8")
+            self._set_status("โหมดตกปลา — จับวงตกปลาอัตโนมัติ (ไม่ต้องลากกรอบวงกลมเลย!)", "#38bdf8")
         else:
             self.mode_btn.config(text="🐄 ฟาร์ม", bg="#0f172a", fg="#38bdf8")
             self.fish_overlay.set_visible(False)
@@ -3794,7 +3901,7 @@ class FarmBotHUD:
 
     def start_bot(self):
         if self.mode_var.get() == "fish":
-            self.fish_overlay.set_visible(True)
+            self.fish_overlay.set_visible(False)
             self.fish_overlay.set_locked(True)
             self.hunger_overlay.set_visible(bool(self.auto_eat_var.get()))
             self.hunger_overlay.set_locked(True)
@@ -3892,9 +3999,32 @@ class FarmBotHUD:
         consecutive_e_no_panel = 0
         last_bait_read_ts = 0.0
         zero_bait_streak = 0
+        auto_circle: tuple[int, int, int] | None = None
+        auto_circle_frect: tuple[int, int, int, int] | None = None
+        last_auto_scan_ts = 0.0
         pending_return_after_space: tuple[int, tuple[int, int]] | None = None
         round_dbg: dict = {}
         prev_wheel_rgb = None
+
+        def _get_active_wheel_circle() -> tuple[int, int, int]:
+            nonlocal auto_circle, auto_circle_frect
+            fh = (
+                self.last_fivem_hwnd
+                if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd))
+                else find_fivem_window()
+            )
+            if fh:
+                self.last_fivem_hwnd = fh
+                frect = get_window_rect(fh)
+                if frect:
+                    if auto_circle is not None and frect == auto_circle_frect:
+                        return auto_circle
+                    if frect != auto_circle_frect:
+                        auto_circle = None
+                        auto_circle_frect = frect
+                    fx, fy, fw, fh_px = frect
+                    return (int(fx + fw * 0.50), int(fy + fh_px * 0.50), max(30, int(fh_px * 0.068)))
+            return self.fish_overlay.get_wheel_circle()
 
         def _update_bait_badge(val: int):
             self.fish_bait_count = val
@@ -4005,7 +4135,7 @@ class FarmBotHUD:
         # On bot start: let Start button click release cleanly (0.18s), then focus FiveM -> wait 2s -> Hold E -> keep focus until first SPACE finishes -> restore mouse!
         if not self.stop_event.is_set():
             time.sleep(0.18)
-            cx0, cy0, rad0 = self.fish_overlay.get_wheel_circle()
+            cx0, cy0, rad0 = _get_active_wheel_circle()
             vis0, _, _, _ = detect_fishing_wheel(cx0, cy0, rad0, sat_thresh=int(self.fish_sat_var.get()))
             if not vis0:
                 if _do_hold_e(
@@ -4017,7 +4147,7 @@ class FarmBotHUD:
 
         while not self.stop_event.is_set():
             try:
-                cx, cy, radius = self.fish_overlay.get_wheel_circle()
+                cx, cy, radius = _get_active_wheel_circle()
                 sat_thresh = int(self.fish_sat_var.get())
                 lead_ms = int(self.fish_lead_ms_var.get())
                 auto_e = True
@@ -4036,8 +4166,36 @@ class FarmBotHUD:
                     prev_rgb=prev_wheel_rgb,
                     prev_needle_hint=prev_needle,
                 )
-                prev_wheel_rgb = cur_rgb if visible else None
                 now = time.time()
+
+                # Auto-locate fishing wheel circle via OpenCV if not yet locked (or if not visible)
+                if not visible and wheel_seen_start == 0.0 and (auto_circle is None or (now - last_wheel_ts) >= 5.0):
+                    if (now - last_auto_scan_ts) >= 0.09:
+                        last_auto_scan_ts = now
+                        fh_scan = (
+                            self.last_fivem_hwnd
+                            if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd))
+                            else find_fivem_window()
+                        )
+                        if fh_scan:
+                            found_circle = auto_locate_fishing_wheel(fh_scan)
+                            if found_circle is not None:
+                                auto_circle = found_circle
+                                auto_circle_frect = get_window_rect(fh_scan)
+                                cx, cy, radius = found_circle
+                                visible, needle_deg, arc, cur_rgb = detect_fishing_wheel(
+                                    cx,
+                                    cy,
+                                    radius,
+                                    sat_thresh=sat_thresh,
+                                    need_target=True,
+                                    debug_out=round_dbg,
+                                    prev_rgb=None,
+                                    prev_needle_hint=None,
+                                )
+                                now = time.time()
+
+                prev_wheel_rgb = cur_rgb if visible else None
 
                 if not visible:
                     # 3-frame flicker debounce while a wheel is active so a 1-frame capture hiccup
