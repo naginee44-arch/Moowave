@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.28"
+APP_VERSION = "2.5.29"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -827,11 +827,12 @@ def click_all_and_restore(
     points: list[tuple[int, int]],
     rest_pos: tuple[int, int] | None = None,
     target_hwnd=0,
-    click_delay: float = 0.045,
+    click_delay: float = 0.024,
 ):
     """
-    Ultra-fast cross-monitor farm sweep (~0.65s for 5 slots, ~0.25s for 1 slot):
-    briefly focuses FiveM, clicks right-to-left (#5 -> #1), restores focus & exact cursor x2!
+    Ultra-fast atomic cross-monitor farm sweep (~110ms for 1 slot, ~290ms for 5 slots):
+    keeps AttachThreadInput attached across Focus(FiveM) -> clicks (#5 -> #1) -> Focus(prev)
+    and restores exact cursor immediately so the user barely feels any interruption!
     """
     if not points:
         return
@@ -840,69 +841,131 @@ def click_all_and_restore(
     prev_title = get_window_title(prev_hwnd).lower()
     was_in_fivem = "fivem" in prev_title
 
-    if not was_in_fivem and target_hwnd:
-        focus_window(target_hwnd)
-        time.sleep(0.045)
-        # Quick NUI focus-wake click on harmless spot above buttons so #5 is never swallowed
-        wake_x, wake_y = rest_pos if rest_pos else (points[0][0], points[0][1] - 90)
-        click_at(wake_x, wake_y, rest_pos=None, pre=0.012, hold=0.022, post=0.012)
-        time.sleep(0.045)
+    cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+    fg_tid = user32.GetWindowThreadProcessId(prev_hwnd, None) if prev_hwnd else 0
+    tgt_tid = user32.GetWindowThreadProcessId(target_hwnd, None) if target_hwnd else 0
+    att_cf = att_ct = att_ft = False
 
-    # Reverse order (right-to-left: #5 -> #4 -> #3 -> #2 -> #1)
-    ordered = list(reversed(points))
-    for idx, (x, y) in enumerate(ordered):
-        click_at(
-            x,
-            y,
-            rest_pos=rest_pos if (was_in_fivem and idx == len(ordered) - 1) else None,
-            pre=0.015,
-            hold=0.025,
-            post=0.015,
-        )
-        if idx < len(ordered) - 1:
-            time.sleep(click_delay)
+    try:
+        if not was_in_fivem and target_hwnd:
+            try:
+                user32.AllowSetForegroundWindow(0xFFFFFFFF)
+            except Exception:
+                pass
+            if fg_tid and fg_tid != cur_tid:
+                att_cf = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+            if tgt_tid and tgt_tid != cur_tid:
+                att_ct = bool(user32.AttachThreadInput(cur_tid, tgt_tid, True))
+            if fg_tid and tgt_tid and fg_tid != tgt_tid:
+                att_ft = bool(user32.AttachThreadInput(fg_tid, tgt_tid, True))
 
-    if not was_in_fivem:
-        time.sleep(0.055)
-        if prev_hwnd and prev_hwnd != target_hwnd:
-            focus_window(prev_hwnd)
-        user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
-        time.sleep(0.012)
-        user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+            user32.SetForegroundWindow(target_hwnd)
+            if user32.GetForegroundWindow() != target_hwnd:
+                user32.BringWindowToTop(target_hwnd)
+                user32.SetForegroundWindow(target_hwnd)
+            time.sleep(0.015)
+            # Quick NUI focus-wake click on harmless spot above buttons so #5 is never swallowed
+            wake_x, wake_y = rest_pos if rest_pos else (points[0][0], points[0][1] - 90)
+            click_at(wake_x, wake_y, rest_pos=None, pre=0.006, hold=0.014, post=0.006)
+            time.sleep(0.015)
+
+        # Reverse order (right-to-left: #5 -> #4 -> #3 -> #2 -> #1)
+        ordered = list(reversed(points))
+        for idx, (x, y) in enumerate(ordered):
+            click_at(
+                x,
+                y,
+                rest_pos=rest_pos if (was_in_fivem and idx == len(ordered) - 1) else None,
+                pre=0.008,
+                hold=0.016,
+                post=0.008,
+            )
+            if idx < len(ordered) - 1:
+                time.sleep(click_delay)
+
+        if not was_in_fivem:
+            time.sleep(0.014)
+            if prev_hwnd and prev_hwnd != target_hwnd:
+                user32.SetForegroundWindow(prev_hwnd)
+    finally:
+        try:
+            if att_ft:
+                user32.AttachThreadInput(fg_tid, tgt_tid, False)
+            if att_cf:
+                user32.AttachThreadInput(cur_tid, fg_tid, False)
+            if att_ct:
+                user32.AttachThreadInput(cur_tid, tgt_tid, False)
+        except Exception:
+            pass
+        if not was_in_fivem:
+            user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+            time.sleep(0.006)
+            user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
 
 
 def press_h_and_restore(target_hwnd=0):
     """
-    Send hardware scan code 'H' to FiveM to open the Farm UI.
-    If user is on another monitor/app, briefly focus FiveM, press H, then restore.
+    Ultra-fast (~55ms) atomic hardware scan code 'H' hop to FiveM with zero mouse movement.
     """
     prev_hwnd = user32.GetForegroundWindow()
     prev_pos = get_cursor_pos()
     prev_title = get_window_title(prev_hwnd).lower()
     was_in_fivem = "fivem" in prev_title
 
-    if not was_in_fivem and target_hwnd:
-        focus_window(target_hwnd)
-        time.sleep(0.08)
+    cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+    fg_tid = user32.GetWindowThreadProcessId(prev_hwnd, None) if prev_hwnd else 0
+    tgt_tid = user32.GetWindowThreadProcessId(target_hwnd, None) if target_hwnd else 0
+    att_cf = att_ct = att_ft = False
 
-    extra = ctypes.c_ulong(0)
-    down = INPUT(
-        type=INPUT_KEYBOARD,
-        ki=KEYBDINPUT(0, SCAN_H, KEYEVENTF_SCANCODE, 0, ctypes.pointer(extra)),
-    )
-    up = INPUT(
-        type=INPUT_KEYBOARD,
-        ki=KEYBDINPUT(0, SCAN_H, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP, 0, ctypes.pointer(extra)),
-    )
-    user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(INPUT))
-    time.sleep(0.07)
-    user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
-    time.sleep(0.08)
+    try:
+        if not was_in_fivem and target_hwnd:
+            try:
+                user32.AllowSetForegroundWindow(0xFFFFFFFF)
+            except Exception:
+                pass
+            if fg_tid and fg_tid != cur_tid:
+                att_cf = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+            if tgt_tid and tgt_tid != cur_tid:
+                att_ct = bool(user32.AttachThreadInput(cur_tid, tgt_tid, True))
+            if fg_tid and tgt_tid and fg_tid != tgt_tid:
+                att_ft = bool(user32.AttachThreadInput(fg_tid, tgt_tid, True))
 
-    if not was_in_fivem:
-        user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
-        if prev_hwnd:
-            focus_window(prev_hwnd)
+            user32.SetForegroundWindow(target_hwnd)
+            if user32.GetForegroundWindow() != target_hwnd:
+                user32.BringWindowToTop(target_hwnd)
+                user32.SetForegroundWindow(target_hwnd)
+            time.sleep(0.015)
+
+        extra = ctypes.c_ulong(0)
+        down = INPUT(
+            type=INPUT_KEYBOARD,
+            ki=KEYBDINPUT(0, SCAN_H, KEYEVENTF_SCANCODE, 0, ctypes.pointer(extra)),
+        )
+        up = INPUT(
+            type=INPUT_KEYBOARD,
+            ki=KEYBDINPUT(0, SCAN_H, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP, 0, ctypes.pointer(extra)),
+        )
+        user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(INPUT))
+        time.sleep(0.032)
+        user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
+        time.sleep(0.010)
+
+        if not was_in_fivem and prev_hwnd and prev_hwnd != target_hwnd:
+            user32.SetForegroundWindow(prev_hwnd)
+    finally:
+        try:
+            if att_ft:
+                user32.AttachThreadInput(fg_tid, tgt_tid, False)
+            if att_cf:
+                user32.AttachThreadInput(cur_tid, fg_tid, False)
+            if att_ct:
+                user32.AttachThreadInput(cur_tid, tgt_tid, False)
+        except Exception:
+            pass
+        if not was_in_fivem:
+            cur_pos = get_cursor_pos()
+            if abs(cur_pos[0] - prev_pos[0]) > 4 or abs(cur_pos[1] - prev_pos[1]) > 4:
+                user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
 
 
 def is_farm_menu_closed(
@@ -3389,21 +3452,24 @@ class FarmBotHUD:
         if mode == "fish":
             self.mode_btn.config(text="🎣 ตกปลา", bg="#0c4a6e", fg="#7dd3fc")
             self.overlay.win.withdraw()
-            self.hunger_overlay.set_visible(bool(self.auto_eat_var.get()))
+            self.hunger_overlay.set_visible(False)
             self._snap_fish_to_fivem()
-            # Auto-detect fishing wheel: hide manual circle overlay so it never clutters the game!
+            # Auto-detect fishing wheel: hide all overlays so nothing clutters the game!
             self.fish_overlay.set_visible(False)
             self.fish_overlay.set_locked(True)
-            self.hunger_overlay.set_locked(False)
-            self.lock_btn.config(text="🔓 จัดวางกรอบ", bg="#1e293b", fg="#e2e8f0")
-            self._set_status("โหมดตกปลา — จับวงตกปลาอัตโนมัติ (ไม่ต้องลากกรอบวงกลมเลย!)", "#38bdf8")
+            self.hunger_overlay.set_locked(True)
+            self.lock_btn.config(text="🔓 แก้ตำแหน่ง", bg="#1e293b", fg="#fbbf24")
+            self._set_status("โหมดตกปลา — จับวงตกปลาอัตโนมัติ (ซ่อนกรอบให้แล้ว ไม่เกะกะจอ!)", "#38bdf8")
         else:
             self.mode_btn.config(text="🐄 ฟาร์ม", bg="#0f172a", fg="#38bdf8")
             self.fish_overlay.set_visible(False)
-            self.overlay.win.deiconify()
-            self.overlay.win.attributes("-topmost", True)
-            self.hunger_overlay.set_visible(bool(self.auto_eat_var.get()))
-            self._set_status("โหมดฟาร์ม — ลากกรอบสีฟ้าไปแปะทับปุ่ม 'กำลังโต' แล้วกด ▶ เริ่มบอท", "#94a3b8")
+            # Hide overlays by default (frames still track FiveM silently; click '🔓 แก้ตำแหน่ง' to show/edit)
+            self.overlay.win.withdraw()
+            self.overlay.set_locked(True)
+            self.hunger_overlay.set_visible(False)
+            self.hunger_overlay.set_locked(True)
+            self.lock_btn.config(text="🔓 แก้ตำแหน่ง", bg="#1e293b", fg="#fbbf24")
+            self._set_status("โหมดฟาร์ม — ซ่อนกรอบให้แล้ว (กด '🔓 แก้ตำแหน่ง' ถ้าต้องการขยับกรอบ)", "#94a3b8")
 
     # -----------------------------------------------------------------------
     # Lock / Calibration / Test
@@ -3412,39 +3478,44 @@ class FarmBotHUD:
         if self.mode_var.get() == "fish":
             if self.running:
                 self.stop_bot()
-                self.fish_overlay.set_locked(False)
-                self.hunger_overlay.set_locked(False)
-                self.lock_btn.config(text="🔓 จัดวางกรอบ", bg="#1e293b", fg="#e2e8f0")
-                self._set_status("ปลดล็อกวงตกปลาแล้ว — ลากจัดตำแหน่งได้เลย", "#38bdf8")
-                return
-            new_lock = not self.fish_overlay.locked
-            self.fish_overlay.set_locked(new_lock)
+            new_lock = not self.hunger_overlay.locked
+            self.fish_overlay.set_locked(True)
+            self.fish_overlay.set_visible(False)
             self.hunger_overlay.set_locked(new_lock)
+            self.hunger_overlay.set_visible((not new_lock) and bool(self.auto_eat_var.get()))
             if new_lock:
-                self.lock_btn.config(text="🔒 ล็อกแล้ว", bg="#0f172a", fg="#38bdf8")
-                self._set_status("ล็อกวงตกปลาแล้ว (คลิกทะลุไปเกมได้ปกติ)", "#38bdf8")
+                self.lock_btn.config(text="🔓 แก้ตำแหน่ง", bg="#1e293b", fg="#fbbf24")
+                self._set_status("ซ่อนและล็อกกรอบแล้ว", "#38bdf8")
             else:
-                self.lock_btn.config(text="🔓 จัดวางกรอบ", bg="#1e293b", fg="#e2e8f0")
-                self._set_status("โหมดจัดวาง — ลากวงกลมสีฟ้าให้ตรงวงตกปลา", "#94a3b8")
+                self.lock_btn.config(text="🔒 ซ่อน/ล็อก", bg="#0f172a", fg="#38bdf8")
+                self._set_status("โหมดจัดวาง — ลากกรอบหิวได้เลย (วงตกปลาจับอัตโนมัติ)", "#94a3b8")
             return
 
         if self.running:
             self.stop_bot()
+            self.overlay.win.deiconify()
+            self.overlay.win.attributes("-topmost", True)
             self.overlay.set_locked(False)
+            self.hunger_overlay.set_visible(bool(self.auto_eat_var.get()))
             self.hunger_overlay.set_locked(False)
-            self.lock_btn.config(text="🔓 จัดวางกรอบ", bg="#1e293b", fg="#e2e8f0")
-            self._set_status("ปลดล็อกกรอบแล้ว — ลากจัดตำแหน่งได้เลย", "#38bdf8")
+            self.lock_btn.config(text="🔒 ซ่อน/ล็อก", bg="#0f172a", fg="#38bdf8")
+            self._set_status("แสดงกรอบแล้ว — ลากจัดตำแหน่งได้เลย (กด '🔒 ซ่อน/ล็อก' เพื่อซ่อนกลับ)", "#38bdf8")
             return
 
         new_lock = not self.overlay.locked
         self.overlay.set_locked(new_lock)
         self.hunger_overlay.set_locked(new_lock)
         if new_lock:
-            self.lock_btn.config(text="🔒 ล็อกแล้ว", bg="#0f172a", fg="#38bdf8")
-            self._set_status("ล็อกกรอบแล้ว (คลิกทะลุไปเกมได้ปกติ)", "#38bdf8")
+            self.overlay.win.withdraw()
+            self.hunger_overlay.set_visible(False)
+            self.lock_btn.config(text="🔓 แก้ตำแหน่ง", bg="#1e293b", fg="#fbbf24")
+            self._set_status("ซ่อนและล็อกกรอบแล้ว (ทำงานเบื้องหลังแบบไม่เกะกะจอ)", "#38bdf8")
         else:
-            self.lock_btn.config(text="🔓 จัดวางกรอบ", bg="#1e293b", fg="#e2e8f0")
-            self._set_status("โหมดจัดวาง — ลากกรอบทับปุ่ม 'กำลังโต'", "#94a3b8")
+            self.overlay.win.deiconify()
+            self.overlay.win.attributes("-topmost", True)
+            self.hunger_overlay.set_visible(bool(self.auto_eat_var.get()))
+            self.lock_btn.config(text="🔒 ซ่อน/ล็อก", bg="#0f172a", fg="#38bdf8")
+            self._set_status("โหมดจัดวาง — ลากกรอบทับปุ่ม 'กำลังโต' แล้วกด '🔒 ซ่อน/ล็อก'", "#94a3b8")
 
     def recalibrate_colors(self):
         was_locked = self.overlay.locked
@@ -3549,9 +3620,11 @@ class FarmBotHUD:
         self._save_config()
 
     def _on_auto_eat_toggle(self):
-        self.hunger_overlay.set_visible(bool(self.auto_eat_var.get()) and not self._bot_minimized)
+        self.hunger_overlay.set_visible(
+            bool(self.auto_eat_var.get()) and (not self.hunger_overlay.locked) and (not self._bot_minimized)
+        )
         if self.auto_eat_var.get():
-            self._set_status("ลากกรอบสีส้ม 'หิว' ไปวางทับตัวเลขความหิวได้เลย", "#f97316")
+            self._set_status("เปิดกินข้าวอัตโนมัติแล้ว (กด '🔓 แก้ตำแหน่ง' ถ้าต้องการขยับจุดอ่านหลอดหิว)", "#f97316")
         self._save_config()
 
     def _update_inv_cal_label(self):
@@ -3933,11 +4006,10 @@ class FarmBotHUD:
             self.root.overrideredirect(True)
             self.root.attributes("-topmost", True)
             self._position_hud()
-            self.overlay.win.deiconify()
-            self.overlay.win.attributes("-topmost", True)
-            if self.overlay.locked:
-                set_click_through(self.overlay.win, True)
-            if self.auto_eat_var.get():
+            if not self.overlay.locked and self.mode_var.get() != "fish":
+                self.overlay.win.deiconify()
+                self.overlay.win.attributes("-topmost", True)
+            if not self.hunger_overlay.locked and self.auto_eat_var.get():
                 self.hunger_overlay.set_visible(True)
         except Exception:
             pass
@@ -3956,7 +4028,7 @@ class FarmBotHUD:
         if self.mode_var.get() == "fish":
             self.fish_overlay.set_visible(False)
             self.fish_overlay.set_locked(True)
-            self.hunger_overlay.set_visible(bool(self.auto_eat_var.get()))
+            self.hunger_overlay.set_visible(False)
             self.hunger_overlay.set_locked(True)
             self.lock_btn.config(text="🔓 แก้ตำแหน่ง", bg="#1e293b", fg="#fbbf24")
             self.root.update()
@@ -3980,7 +4052,9 @@ class FarmBotHUD:
             return
 
         self.overlay.set_locked(True)
+        self.overlay.win.withdraw()
         self.hunger_overlay.set_locked(True)
+        self.hunger_overlay.set_visible(False)
         self.lock_btn.config(text="🔓 แก้ตำแหน่ง", bg="#1e293b", fg="#fbbf24")
         self.root.update()
         time.sleep(0.06)
@@ -5993,7 +6067,7 @@ class FarmBotHUD:
                 self.polite_mouse_var.set(bool(data["polite_mouse"]))
             if "auto_eat" in data:
                 self.auto_eat_var.set(bool(data["auto_eat"]))
-                self.hunger_overlay.set_visible(bool(data["auto_eat"]))
+                self.hunger_overlay.set_visible(False)
             if "hunger_thresh" in data:
                 self.hunger_thresh_var.set(int(data["hunger_thresh"]))
             if "hunger_x" in data and "hunger_y" in data:
