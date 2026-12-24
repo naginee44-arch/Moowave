@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.23"
+APP_VERSION = "2.5.24"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -913,9 +913,9 @@ def classify_button(
     if r >= 150 and g <= 85 and b <= 85 and r >= g + 85:
         return ("เก็บซาก", True, "#ef4444")
 
-    # 2) Active colored/bright button (e.g. ให้อาหาร)
-    # Ignore dark muted gray-navy variations of 'กำลังโต' (low saturation & dark)
-    if diff >= sensitivity and (saturation >= 35 or brightness >= 105):
+    # 2) Warm orange/amber 'ให้อาหาร' button ONLY — require strong warm red/orange hue (r >> b)
+    # so bright white snow, blue sky, or semi-transparent gray/navy flicker behind 'กำลังโต' NEVER triggers!
+    if r >= 135 and g >= 70 and r >= b + 45 and r >= g - 15 and diff >= max(25, sensitivity // 2):
         return ("ให้อาหาร", True, "#f59e0b")
 
     return ("กำลังโต", False, "#475569")
@@ -5289,6 +5289,7 @@ class FarmBotHUD:
                 focus_window(prev_hwnd)
 
     def _bot_loop(self):
+        slot_ready_streak: list[int] = []
         while not self.stop_event.is_set():
             try:
                 if self._manual_action_active:
@@ -5399,6 +5400,8 @@ class FarmBotHUD:
                 # --- 1) PRIORITY #1: Instant Button Color Detection (เปิดจออยู่ + สีปุ่มเปลี่ยน -> กดทันที!) ---
                 any_color_ready = False
                 if color_mode:
+                    if len(slot_ready_streak) != len(centers):
+                        slot_ready_streak = [0] * len(centers)
                     to_click: list[tuple[int, tuple[int, int], str, str]] = []
                     for i, ((cx, cy), rgb) in enumerate(zip(centers, samples)):
                         base = self.base_colors[i] if i < len(self.base_colors) else (28, 35, 48)
@@ -5406,15 +5409,18 @@ class FarmBotHUD:
 
                         if should_click:
                             any_color_ready = True
+                            slot_ready_streak[i] += 1
                             elapsed = now - self.last_click_times[i]
                             if elapsed >= cooldown:
-                                to_click.append((i, (cx, cy), label, color))
-                                self.root.after(
-                                    0,
-                                    lambda idx=i, lb=label, col=color: self.overlay.set_slot_visual(
-                                        idx, f"{lb}!", col
-                                    ),
-                                )
+                                # Require 2 consecutive frames (~0.30s) to ignore 1-frame snow/UI flickers
+                                if slot_ready_streak[i] >= 2:
+                                    to_click.append((i, (cx, cy), label, color))
+                                    self.root.after(
+                                        0,
+                                        lambda idx=i, lb=label, col=color: self.overlay.set_slot_visual(
+                                            idx, f"{lb}!", col
+                                        ),
+                                    )
                             else:
                                 rem = cooldown - elapsed
                                 self.root.after(
@@ -5424,6 +5430,7 @@ class FarmBotHUD:
                                     ),
                                 )
                         else:
+                            slot_ready_streak[i] = 0
                             self.root.after(
                                 0,
                                 lambda idx=i, lb=label, col=color: self.overlay.set_slot_visual(
@@ -5462,6 +5469,7 @@ class FarmBotHUD:
                             done_ts = time.time()
                             for idx, _pt, _lb, _col in to_click:
                                 self.last_click_times[idx] = done_ts
+                                slot_ready_streak[idx] = 0
                             self.click_count += len(to_click)
                             slots_str = ", ".join(f"#{idx + 1}" for (idx, _pt, _lb, _col) in to_click)
                             first_label = to_click[0][2]
@@ -5556,10 +5564,13 @@ class FarmBotHUD:
                     elif self.next_timer_ts > 0:
                         remain = self.next_timer_ts - now
                         if remain <= 0:
-                            # When FiveM is visible and color_mode is ON, let color detection click as soon as buttons light up
-                            # (only force timer sweep if > 3s past 0:00 as a safety backup)
-                            if color_mode and remain > -3.0:
+                            # When FiveM is visible and color_mode is ON, NEVER blindly steal the mouse to click gray buttons!
+                            # Wait for color_mode to see real button color; if >5s past 0:00 with no button lit, re-sync OCR.
+                            if color_mode and not auto_minimize:
                                 self._update_timer_badge("🎨 จับสีปุ่ม")
+                                if auto_ocr and remain <= -5.0:
+                                    self.next_timer_ts = 0.0
+                                    self.last_ocr_attempt = time.time() - 2.0
                             elif auto_minimize:
                                 self._wake_feed_and_minimize(centers, rest_pos, box_h, auto_ocr, auto_minimize)
                                 self.stop_event.wait(0.5)
