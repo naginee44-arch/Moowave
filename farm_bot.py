@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.33"
+APP_VERSION = "2.5.34"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -553,20 +553,20 @@ def click_at(
 def double_click_at(x: int, y: int, rest_pos: tuple[int, int] | None = None):
     """
     Move cursor onto (x, y) with a 1px hover nudge so FiveM Chromium NUI registers :hover,
-    fire two crisp left-clicks (75ms apart) at the exact same pixel, hold 120ms for CEF
-    dblclick dispatch, then optionally park cursor.
+    fire 1 focus/blur click (in case Search input was focused) + crisp double-click (55ms apart)
+    at the exact same pixel so CEF dblclick ALWAYS triggers 100%, then optionally park cursor.
     """
     tx, ty = int(x), int(y)
     extra = ctypes.c_ulong(0)
     user32.SetCursorPos(tx - 1, ty)
-    time.sleep(0.025)
+    time.sleep(0.02)
     move_nudge = INPUT(
         type=INPUT_MOUSE,
         mi=MOUSEINPUT(1, 0, 0, MOUSEEVENTF_MOVE, 0, ctypes.pointer(extra)),
     )
     user32.SendInput(1, ctypes.byref(move_nudge), ctypes.sizeof(INPUT))
     user32.SetCursorPos(tx, ty)
-    time.sleep(0.06)
+    time.sleep(0.04)
 
     down = INPUT(
         type=INPUT_MOUSE,
@@ -577,14 +577,21 @@ def double_click_at(x: int, y: int, rest_pos: tuple[int, int] | None = None):
         mi=MOUSEINPUT(0, 0, 0, MOUSEEVENTF_LEFTUP, 0, ctypes.pointer(extra)),
     )
 
+    # Click #1: blurs Search <input> and focuses the item slot in Chromium NUI
     user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(INPUT))
-    time.sleep(0.05)
+    time.sleep(0.03)
     user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
-    time.sleep(0.085)
+    time.sleep(0.08)
+
+    # Click #2 & #3: crisp double-click (55ms apart) -> guaranteed CEF dblclick!
     user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(INPUT))
-    time.sleep(0.05)
+    time.sleep(0.035)
     user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
-    time.sleep(0.14)
+    time.sleep(0.055)
+    user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(INPUT))
+    time.sleep(0.035)
+    user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
+    time.sleep(0.10)
 
     if rest_pos is not None:
         user32.SetCursorPos(int(rest_pos[0]), int(rest_pos[1]))
@@ -4258,6 +4265,7 @@ class FarmBotHUD:
         auto_circle: tuple[int, int, int] | None = None
         auto_circle_frect: tuple[int, int, int, int] | None = None
         last_auto_scan_ts = 0.0
+        eat_thread: threading.Thread | None = None
         pending_return_after_space: tuple[int, tuple[int, int]] | None = None
         round_dbg: dict = {}
         prev_wheel_rgb = None
@@ -4592,8 +4600,14 @@ class FarmBotHUD:
                                     return
                                 continue
 
-                    # Auto-Eat check between fishing skill-checks (never interrupts an active 5s wheel!)
-                    if self.auto_eat_var.get() and (now - self.last_hunger_check_ts) >= 8.0:
+                    # Non-blocking Auto-Eat check between fishing skill-checks:
+                    # Runs in a background thread so the 60-100 FPS fishing wheel loop NEVER stops
+                    # and STILL presses SPACE immediately if a wheel appears while eating!
+                    if (
+                        self.auto_eat_var.get()
+                        and (now - self.last_hunger_check_ts) >= 8.0
+                        and (eat_thread is None or not eat_thread.is_alive())
+                    ):
                         self.last_hunger_check_ts = now
                         rx, ry, rw, rh = self.hunger_overlay.get_scan_rect()
                         h_pct = read_hunger_arc_percent(rx, ry, rw, rh)
@@ -4601,19 +4615,26 @@ class FarmBotHUD:
                             self.root.after(0, lambda v=h_pct: self.hunger_overlay.set_value(v))
                             thresh = int(self.hunger_thresh_var.get())
                             if h_pct <= thresh and (now - self.last_eat_ts) >= 45.0:
-                                fivem_hwnd = find_fivem_window()
-                                if fivem_hwnd:
+                                fivem_hwnd_eat = (
+                                    self.last_fivem_hwnd
+                                    if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd))
+                                    else find_fivem_window()
+                                )
+                                if fivem_hwnd_eat:
+                                    self.last_eat_ts = now
                                     self._set_status(
-                                        f"🎣 หิว {h_pct}% (≤{thresh}%) -> เปิดกระเป๋ากินข้าวก่อนตกปลาต่อ...",
+                                        f"🎣 หิว {h_pct}% (≤{thresh}%) -> กินข้าวแบบไม่หยุดกด SPACE...",
                                         "#f97316",
                                     )
-                                    self._auto_eat_food(fivem_hwnd, [], 30, reopen_farm=False)
-                                    if auto_e and not self.stop_event.is_set():
-                                        time.sleep(0.55)
-                                        if _do_hold_e("🎣 กินข้าวเสร็จแล้ว -> กด E ค้างเข้าตกปลาต่อ..."):
-                                            return
-                                    last_wheel_ts = time.time()
-                                    continue
+
+                                    def _bg_eat(fh=fivem_hwnd_eat):
+                                        try:
+                                            self._auto_eat_food(fh, [], 30, reopen_farm=False)
+                                        except Exception:
+                                            pass
+
+                                    eat_thread = threading.Thread(target=_bg_eat, daemon=True)
+                                    eat_thread.start()
 
                     # Periodically read real bait count ('เหยื่อตกปลา > NNN') between wheels (never during active wheel!)
                     if (now - last_bait_read_ts) >= 4.0:
@@ -5043,11 +5064,9 @@ class FarmBotHUD:
             return False
 
         search_pos, slot1_pos, _slot_dx, _use_btn_dy = self._get_inv_coords(fivem_hwnd)
-        food_queries = [
-            "ข้าวขยำ",
-            "ข้าวหน้าปลาซาบะเทริยากิ",
-            "ข้าวหน้าเนื้อทะเล",
-        ]
+        # Single fast search "ข้าว" matches ข้าวขยำ / ข้าวหน้าปลาซาบะเทริยากิ / ข้าวหน้าเนื้อทะเล
+        # in exact alphabetical priority order right in Slot 1 — 3x faster than 3 separate searches!
+        food_queries = ["ข้าว"]
 
         ate = False
         found_any = False
@@ -5056,23 +5075,22 @@ class FarmBotHUD:
                 break
             if not self._is_inventory_open(fivem_hwnd):
                 send_scan_key(SCAN_T, hold=0.05)
-                time.sleep(0.25)
+                time.sleep(0.22)
             self._set_status(f"ค้นหา '{query}' ในกระเป๋า...", "#f97316")
             paste_text_at(search_pos[0], search_pos[1], query)
-            if _wait(0.14):
+            if _wait(0.22):
                 break
             if not has_item_in_slot(slot1_pos[0], slot1_pos[1]):
                 continue
 
             found_any = True
-            self._set_status(f"เจอ '{query}' -> ดับเบิลคลิกกินข้าวและคืนเมาส์ทันที!", "#4ade80")
+            self._set_status("เจอข้าวแล้ว -> ดับเบิลคลิกกินข้าวทันที!", "#4ade80")
             double_click_at(slot1_pos[0], slot1_pos[1], rest_pos=(slot1_pos[0] + 120, slot1_pos[1]))
-            # Immediately clear Search bar and close inventory — no need to hold the user's mouse for 6.5s
-            # while the in-game eating progress bar finishes in the background!
+            # Immediately clear Search bar and close inventory — eating finishes in background!
             time.sleep(0.12)
             if self._is_inventory_open(fivem_hwnd):
                 paste_text_at(search_pos[0], search_pos[1], "")
-                time.sleep(0.06)
+                time.sleep(0.05)
             ate = True
             self.last_eat_ts = time.time()
             break
