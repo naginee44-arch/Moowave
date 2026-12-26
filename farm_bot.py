@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.31"
+APP_VERSION = "2.5.32"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -381,10 +381,16 @@ def fast_focus_space_hop(fivem_hwnd: int, prev_hwnd: int):
                 user32.AttachThreadInput(cur_tid, tgt_tid, False)
         except Exception:
             pass
-        # Only re-pin cursor if FiveM pulled it away
+        # Only re-pin cursor if FiveM actually pulled it INTO FiveM's window when it started outside!
+        # (Never yank the cursor backwards when the user is naturally moving their mouse on another monitor!)
         cur_pos = get_cursor_pos()
-        if abs(cur_pos[0] - prev_pos[0]) > 4 or abs(cur_pos[1] - prev_pos[1]) > 4:
-            user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+        frect = get_window_rect(fivem_hwnd)
+        if frect:
+            fx, fy, fw, fh = frect
+            started_in_fivem = (fx <= prev_pos[0] <= fx + fw) and (fy <= prev_pos[1] <= fy + fh)
+            now_in_fivem = (fx <= cur_pos[0] <= fx + fw) and (fy <= cur_pos[1] <= fy + fh)
+            if (not started_in_fivem) and now_in_fivem:
+                user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
 
 
 def set_click_through(window: tk.Toplevel, enabled: bool):
@@ -779,20 +785,18 @@ def set_clipboard_text(text: str) -> bool:
 
 
 def paste_text_at(x: int, y: int, text: str):
-    """Click an input box, clear it cleanly, and paste Unicode text (works for Thai & English in FiveM NUI)."""
-    click_at(x, y, rest_pos=None)
-    time.sleep(0.10)
-    send_vk_combo(VK_CONTROL, VK_A)
-    time.sleep(0.05)
-    send_vk_key(VK_BACK)
+    """Click an input box, clear it cleanly, and paste Unicode text (fast ~180ms for Thai & English in FiveM NUI)."""
+    click_at(x, y, rest_pos=None, pre=0.012, hold=0.018, post=0.012)
     time.sleep(0.04)
+    send_vk_combo(VK_CONTROL, VK_A)
+    time.sleep(0.025)
     send_vk_key(VK_BACK)
-    time.sleep(0.06)
+    time.sleep(0.025)
     if text:
         set_clipboard_text(text)
-        time.sleep(0.04)
+        time.sleep(0.025)
         send_vk_combo(VK_CONTROL, VK_V)
-        time.sleep(0.20)
+        time.sleep(0.04)
 
 
 def click_and_restore(
@@ -806,9 +810,33 @@ def click_and_restore(
     briefly focus FiveM, click, then restore user's cursor and active window.
     """
     prev_hwnd = user32.GetForegroundWindow()
-    prev_pos = get_cursor_pos()
     prev_title = get_window_title(prev_hwnd).lower()
     was_in_fivem = "fivem" in prev_title
+
+    # Micro-polite guard when user is on another monitor: never yank mid-click/mid-drag or mid-fast-swipe!
+    # Zero delay (0ms) when the user's hand is idle.
+    if not was_in_fivem:
+        wait_end = time.time() + 0.35
+        while time.time() < wait_end:
+            btn_held = bool((user32.GetAsyncKeyState(VK_LBUTTON) | user32.GetAsyncKeyState(VK_RBUTTON)) & 0x8000)
+            if not btn_held:
+                break
+            time.sleep(0.02)
+        p0 = get_cursor_pos()
+        time.sleep(0.025)
+        p1 = get_cursor_pos()
+        if abs(p1[0] - p0[0]) + abs(p1[1] - p0[1]) > 18:
+            # Hand is actively sweeping across screen -> wait briefly (up to 0.22s) for pause
+            swipe_end = time.time() + 0.22
+            last_p = p1
+            while time.time() < swipe_end:
+                time.sleep(0.03)
+                cur_p = get_cursor_pos()
+                if abs(cur_p[0] - last_p[0]) + abs(cur_p[1] - last_p[1]) <= 6:
+                    break
+                last_p = cur_p
+
+    prev_pos = get_cursor_pos()
 
     if not was_in_fivem and target_hwnd:
         focus_window(target_hwnd)
@@ -837,9 +865,33 @@ def click_all_and_restore(
     if not points:
         return
     prev_hwnd = user32.GetForegroundWindow()
-    prev_pos = get_cursor_pos()
     prev_title = get_window_title(prev_hwnd).lower()
     was_in_fivem = "fivem" in prev_title
+
+    # Micro-polite guard when user is on another monitor: never yank mid-click/mid-drag or mid-fast-swipe!
+    # Zero delay (0ms) when the user's hand is idle.
+    if not was_in_fivem:
+        wait_end = time.time() + 0.35
+        while time.time() < wait_end:
+            btn_held = bool((user32.GetAsyncKeyState(VK_LBUTTON) | user32.GetAsyncKeyState(VK_RBUTTON)) & 0x8000)
+            if not btn_held:
+                break
+            time.sleep(0.02)
+        p0 = get_cursor_pos()
+        time.sleep(0.025)
+        p1 = get_cursor_pos()
+        if abs(p1[0] - p0[0]) + abs(p1[1] - p0[1]) > 18:
+            # Hand is actively sweeping across screen -> wait briefly (up to 0.22s) for pause
+            swipe_end = time.time() + 0.22
+            last_p = p1
+            while time.time() < swipe_end:
+                time.sleep(0.03)
+                cur_p = get_cursor_pos()
+                if abs(cur_p[0] - last_p[0]) + abs(cur_p[1] - last_p[1]) <= 6:
+                    break
+                last_p = cur_p
+
+    prev_pos = get_cursor_pos()
 
     cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
     fg_tid = user32.GetWindowThreadProcessId(prev_hwnd, None) if prev_hwnd else 0
@@ -885,6 +937,8 @@ def click_all_and_restore(
 
         if not was_in_fivem:
             time.sleep(0.014)
+            # Restore cursor BEFORE handing focus back so cursor never flashes on FiveM's monitor!
+            user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
             if prev_hwnd and prev_hwnd != target_hwnd:
                 user32.SetForegroundWindow(prev_hwnd)
     finally:
@@ -898,9 +952,9 @@ def click_all_and_restore(
         except Exception:
             pass
         if not was_in_fivem:
-            user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
-            time.sleep(0.006)
-            user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+            cur_p = get_cursor_pos()
+            if abs(cur_p[0] - prev_pos[0]) > 4 or abs(cur_p[1] - prev_pos[1]) > 4:
+                user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
 
 
 def press_h_and_restore(target_hwnd=0):
@@ -908,9 +962,33 @@ def press_h_and_restore(target_hwnd=0):
     Ultra-fast (~55ms) atomic hardware scan code 'H' hop to FiveM with zero mouse movement.
     """
     prev_hwnd = user32.GetForegroundWindow()
-    prev_pos = get_cursor_pos()
     prev_title = get_window_title(prev_hwnd).lower()
     was_in_fivem = "fivem" in prev_title
+
+    # Micro-polite guard when user is on another monitor: never yank mid-click/mid-drag or mid-fast-swipe!
+    # Zero delay (0ms) when the user's hand is idle.
+    if not was_in_fivem:
+        wait_end = time.time() + 0.35
+        while time.time() < wait_end:
+            btn_held = bool((user32.GetAsyncKeyState(VK_LBUTTON) | user32.GetAsyncKeyState(VK_RBUTTON)) & 0x8000)
+            if not btn_held:
+                break
+            time.sleep(0.02)
+        p0 = get_cursor_pos()
+        time.sleep(0.025)
+        p1 = get_cursor_pos()
+        if abs(p1[0] - p0[0]) + abs(p1[1] - p0[1]) > 18:
+            # Hand is actively sweeping across screen -> wait briefly (up to 0.22s) for pause
+            swipe_end = time.time() + 0.22
+            last_p = p1
+            while time.time() < swipe_end:
+                time.sleep(0.03)
+                cur_p = get_cursor_pos()
+                if abs(cur_p[0] - last_p[0]) + abs(cur_p[1] - last_p[1]) <= 6:
+                    break
+                last_p = cur_p
+
+    prev_pos = get_cursor_pos()
 
     cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
     fg_tid = user32.GetWindowThreadProcessId(prev_hwnd, None) if prev_hwnd else 0
@@ -2823,6 +2901,10 @@ class FarmBotHUD:
         panel = tk.Frame(self.root, bg=bg)
         panel.pack(fill="both", expand=True, padx=1, pady=1)
 
+        # Bright top color accent strip so current mode (Blue=Fishing, Amber=Farming) is unmistakable at a glance!
+        self.mode_accent = tk.Frame(panel, bg="#d97706", height=3)
+        self.mode_accent.pack(fill="x")
+
         # Top compact bar
         bar = tk.Frame(panel, bg=bg, padx=10, pady=7)
         bar.pack(fill="x")
@@ -2853,17 +2935,17 @@ class FarmBotHUD:
             w.bind("<B1-Motion>", self._hud_drag)
             w.bind("<ButtonRelease-1>", lambda _e: self._save_config())
 
-        # Mode switcher (Farm / Fishing)
+        # Mode switcher (Farm / Fishing) — high-contrast color-coded pill so active mode is unmistakable!
         self.mode_btn = tk.Button(
             bar,
-            text="🐄 ฟาร์ม",
+            text="🐄 โหมด: เลี้ยงสัตว์",
             font=("Segoe UI", 9, "bold"),
-            bg="#0f172a",
-            fg="#38bdf8",
-            activebackground="#1e293b",
+            bg="#d97706",
+            fg="white",
+            activebackground="#b45309",
             activeforeground="white",
             relief="flat",
-            padx=8,
+            padx=10,
             pady=3,
             cursor="hand2",
             command=self.toggle_mode,
@@ -3462,7 +3544,14 @@ class FarmBotHUD:
     def _apply_mode(self, mode: str):
         self.mode_var.set(mode)
         if mode == "fish":
-            self.mode_btn.config(text="🎣 ตกปลา", bg="#0c4a6e", fg="#7dd3fc")
+            self.mode_btn.config(
+                text="🎣 โหมด: ตกปลา",
+                bg="#0284c7",
+                fg="white",
+                activebackground="#0369a1",
+            )
+            self.mode_accent.config(bg="#38bdf8")
+            self.root.configure(bg="#38bdf8")
             self.overlay.win.withdraw()
             self.hunger_overlay.set_visible(False)
             self._snap_fish_to_fivem()
@@ -3471,9 +3560,16 @@ class FarmBotHUD:
             self.fish_overlay.set_locked(True)
             self.hunger_overlay.set_locked(True)
             self.lock_btn.config(text="🔓 แก้ตำแหน่ง", bg="#1e293b", fg="#fbbf24")
-            self._set_status("โหมดตกปลา — จับวงตกปลาอัตโนมัติ (ซ่อนกรอบให้แล้ว ไม่เกะกะจอ!)", "#38bdf8")
+            self._set_status("🎣 โหมดตกปลา — จับวงตกปลาอัตโนมัติ (ซ่อนกรอบให้แล้ว ไม่เกะกะจอ!)", "#38bdf8")
         else:
-            self.mode_btn.config(text="🐄 ฟาร์ม", bg="#0f172a", fg="#38bdf8")
+            self.mode_btn.config(
+                text="🐄 โหมด: เลี้ยงสัตว์",
+                bg="#d97706",
+                fg="white",
+                activebackground="#b45309",
+            )
+            self.mode_accent.config(bg="#f59e0b")
+            self.root.configure(bg="#f59e0b")
             self.fish_overlay.set_visible(False)
             # Hide overlays by default (frames still track FiveM silently; click '🔓 แก้ตำแหน่ง' to show/edit)
             self.overlay.win.withdraw()
@@ -3481,7 +3577,7 @@ class FarmBotHUD:
             self.hunger_overlay.set_visible(False)
             self.hunger_overlay.set_locked(True)
             self.lock_btn.config(text="🔓 แก้ตำแหน่ง", bg="#1e293b", fg="#fbbf24")
-            self._set_status("โหมดฟาร์ม — ซ่อนกรอบให้แล้ว (กด '🔓 แก้ตำแหน่ง' ถ้าต้องการขยับกรอบ)", "#94a3b8")
+            self._set_status("🐄 โหมดเลี้ยงสัตว์ — ซ่อนกรอบให้แล้ว (กด '🔓 แก้ตำแหน่ง' ถ้าต้องการขยับกรอบ)", "#fbbf24")
 
     # -----------------------------------------------------------------------
     # Lock / Calibration / Test
@@ -4825,40 +4921,51 @@ class FarmBotHUD:
     def _open_inventory_clean(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int) -> bool:
         """
         Focus FiveM, close Farm menu by clicking its '×' button (never opens GTA Map),
-        then press T to open WAVEVY INVENTORY. Returns True ONLY if inventory is confirmed open.
+        then press T to open WAVEVY INVENTORY. Fast-polls instead of blind sleeps!
         """
-        restore_window(fivem_hwnd)
-        time.sleep(0.18)
+        if user32.GetForegroundWindow() != fivem_hwnd:
+            restore_window(fivem_hwnd)
+            time.sleep(0.08)
         if self._is_inventory_open(fivem_hwnd):
             return True
 
         # Close Farm UI via its '×' close button so NUI releases focus cleanly back to GTA V
         self._close_farm_menu_safely(fivem_hwnd, centers, box_h)
 
-        send_scan_key(SCAN_T, hold=0.08)
-        time.sleep(0.60)
-        if self._is_inventory_open(fivem_hwnd):
-            return True
+        send_scan_key(SCAN_T, hold=0.05)
+        for _ in range(7):
+            time.sleep(0.07)
+            if self._is_inventory_open(fivem_hwnd):
+                return True
 
         # Retry once: close Farm '×' again, press T
         self._close_farm_menu_safely(fivem_hwnd, centers, box_h)
-        send_scan_key(SCAN_T, hold=0.08)
-        time.sleep(0.65)
-        return self._is_inventory_open(fivem_hwnd)
+        send_scan_key(SCAN_T, hold=0.05)
+        for _ in range(7):
+            time.sleep(0.07)
+            if self._is_inventory_open(fivem_hwnd):
+                return True
+        return False
 
     def _close_inventory_and_reopen_farm(self, fivem_hwnd, reopen_farm: bool = True):
-        """Close WAVEVY INVENTORY ONLY if it is confirmed open (prevents ESC opening GTA Map), then reopen Farm (H)."""
+        """Close WAVEVY INVENTORY ONLY if it is confirmed open (fast-polls), then reopen Farm (H)."""
         if self._is_inventory_open(fivem_hwnd):
-            send_scan_key(SCAN_ESC)
-            time.sleep(0.55)
+            send_scan_key(SCAN_ESC, hold=0.04)
+            for _ in range(6):
+                time.sleep(0.06)
+                if not self._is_inventory_open(fivem_hwnd):
+                    break
         if self._is_inventory_open(fivem_hwnd):
-            send_scan_key(SCAN_ESC)
-            time.sleep(0.55)
+            send_scan_key(SCAN_ESC, hold=0.04)
+            for _ in range(5):
+                time.sleep(0.06)
+                if not self._is_inventory_open(fivem_hwnd):
+                    break
         if reopen_farm:
             _sh, parsed_farm = self._detect_farm_panel_state()
             if parsed_farm is None:
                 press_h_and_restore(target_hwnd=fivem_hwnd)
-                time.sleep(1.10)
+                time.sleep(0.20)
 
     def _auto_eat_food(
         self,
@@ -4890,20 +4997,20 @@ class FarmBotHUD:
 
         if not manual_test and not self._wait_polite_before_steal("กินข้าว"):
             return False
-        restore_window(fivem_hwnd)
-        time.sleep(0.15)
+        if user32.GetForegroundWindow() != fivem_hwnd:
+            restore_window(fivem_hwnd)
+            time.sleep(0.06)
         rx, ry, rw, rh = self.hunger_overlay.get_scan_rect()
         before_hunger = read_hunger_arc_percent(rx, ry, rw, rh)
-        thresh = int(self.hunger_thresh_var.get())
 
-        self._set_status("กำลังปิดเมนูเลี้ยง -> เปิดกระเป๋า (T) ค้นหาข้าวกิน...", "#f97316")
+        self._set_status("กำลังเปิดกระเป๋า (T) ค้นหาข้าวกินแบบเร็ว...", "#f97316")
         if not self._open_inventory_clean(fivem_hwnd, centers, box_h):
             self._set_status("เปิดกระเป๋า (T) ไม่ติด — ตรวจสอบจุดกระเป๋า/ปุ่มปิด (×)", "#f87171")
             if reopen_farm and not _is_aborted():
                 _sh, parsed_farm = self._detect_farm_panel_state()
                 if parsed_farm is None:
                     press_h_and_restore(target_hwnd=fivem_hwnd)
-                    time.sleep(0.95)
+                    time.sleep(0.25)
             return False
 
         search_pos, slot1_pos, _slot_dx, _use_btn_dy = self._get_inv_coords(fivem_hwnd)
@@ -4919,52 +5026,27 @@ class FarmBotHUD:
             if _is_aborted():
                 break
             if not self._is_inventory_open(fivem_hwnd):
-                send_scan_key(SCAN_T, hold=0.08)
-                time.sleep(0.55)
+                send_scan_key(SCAN_T, hold=0.05)
+                time.sleep(0.25)
             self._set_status(f"ค้นหา '{query}' ในกระเป๋า...", "#f97316")
             paste_text_at(search_pos[0], search_pos[1], query)
-            if _wait(0.28):
+            if _wait(0.14):
                 break
             if not has_item_in_slot(slot1_pos[0], slot1_pos[1]):
                 continue
 
             found_any = True
-            self._set_status(f"เจอ '{query}' -> ดับเบิลคลิกกินข้าว (รอหลอดหิวเพิ่ม)...", "#f97316")
+            self._set_status(f"เจอ '{query}' -> ดับเบิลคลิกกินข้าวและคืนเมาส์ทันที!", "#4ade80")
             double_click_at(slot1_pos[0], slot1_pos[1], rest_pos=(slot1_pos[0] + 120, slot1_pos[1]))
-            # Immediately clear the Search box while inventory is still open so the food name never stays stuck!
-            time.sleep(0.22)
+            # Immediately clear Search bar and close inventory — no need to hold the user's mouse for 6.5s
+            # while the in-game eating progress bar finishes in the background!
+            time.sleep(0.12)
             if self._is_inventory_open(fivem_hwnd):
                 paste_text_at(search_pos[0], search_pos[1], "")
-                time.sleep(0.10)
-
-            # FiveM eating progress bar takes ~4-5s before hunger updates; poll up to 6.5s and stop immediately once hunger rises!
-            deadline = time.time() + 6.5
-            if _wait(1.0):
-                break
-            while time.time() < deadline and not _is_aborted():
-                after_hunger = read_hunger_arc_percent(rx, ry, rw, rh)
-                if after_hunger is not None:
-                    self.root.after(0, lambda v=after_hunger: self.hunger_overlay.set_value(v))
-                    if before_hunger is not None:
-                        rose = (after_hunger >= before_hunger + 4) or (before_hunger >= 94 and after_hunger >= 94)
-                    else:
-                        rose = after_hunger > thresh + 8
-                    if rose:
-                        ate = True
-                        self.last_eat_ts = time.time()
-                        self._set_status(f"กิน '{query}' สำเร็จ! (หิว {after_hunger}%) -> ปิดกระเป๋าทันที", "#4ade80")
-                        break
-                if _wait(0.45):
-                    break
-
-            if ate:
-                break
-            # If eating auto-closed inventory (game accepted the eat) or Hunger box wasn't calibrated during manual test -> done!
-            if before_hunger is None or not self._is_inventory_open(fivem_hwnd):
-                ate = True
-                self.last_eat_ts = time.time()
-                self._set_status(f"กิน '{query}' แล้ว -> หยุดค้นหาและกลับเมนูเลี้ยงสัตว์", "#4ade80")
-                break
+                time.sleep(0.06)
+            ate = True
+            self.last_eat_ts = time.time()
+            break
 
         if not ate:
             self.last_eat_ts = time.time()
@@ -4976,7 +5058,7 @@ class FarmBotHUD:
         # Clear search bar if inventory is still open before closing
         if self._is_inventory_open(fivem_hwnd):
             paste_text_at(search_pos[0], search_pos[1], "")
-            time.sleep(0.10)
+            time.sleep(0.05)
         self._close_inventory_and_reopen_farm(fivem_hwnd, reopen_farm=reopen_farm)
 
         if not was_in_fivem:
