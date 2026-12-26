@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.32"
+APP_VERSION = "2.5.33"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -2344,6 +2344,7 @@ def detect_fishing_wheel(
     debug_out: dict | None = None,
     prev_rgb: "np.ndarray | None" = None,
     prev_needle_hint: float | None = None,
+    prefer_motion: bool = False,
 ) -> tuple[bool, float | None, tuple[float, float] | None, "np.ndarray | None"]:
     """
     Universal dual-mode detector for circular fishing skill-check wheels:
@@ -2421,7 +2422,7 @@ def detect_fishing_wheel(
         if 2 <= ln <= 24
     ]
     needle_angle: float | None = None
-    if needle_runs:
+    if not prefer_motion and needle_runs:
         best = max(
             needle_runs,
             key=lambda run: int(
@@ -2430,20 +2431,20 @@ def detect_fishing_wheel(
         )
         needle_angle = (best[0] + (best[1] - 1) / 2.0) % 360.0
 
-    # 2b) Frame-diff motion fallback for ultra-dark charcoal/maroon/black needles!
-    #     Samples 0.68R .. 1.12R (stays completely clear of the 5..0 countdown digit!).
-    #     Threshold 11.0 catches ultra-dark navy/charcoal/maroon needles (e.g. [28,36,53] on [27,30,39]).
+    # 2b) Frame-diff motion detector for ultra-dark black/charcoal/forest/plum needles!
+    #     Samples 18 dense radii across 0.68R .. 1.16R (catching the dark needle both where it
+    #     cuts across the bright teal ring 0.95R..1.04R AND where its tip sticks past 1.05R..1.16R!).
     if needle_angle is None and prev_rgb is not None and prev_rgb.shape == rgb.shape:
         diff_map = np.sum(np.abs(rgb - prev_rgb), axis=2)
         motion_score = np.zeros(360, dtype=np.int16)
-        for r in np.linspace(0.68 * R, 1.12 * R, 12):
+        for r in np.linspace(0.68 * R, 1.16 * R, 18):
             xs = np.clip(np.round(lcx + r * _FISH_COS).astype(int), 0, hw - 1)
             ys = np.clip(np.round(lcy + r * _FISH_SIN).astype(int), 0, hh - 1)
-            hit_m = diff_map[ys, xs] >= 11.0
+            hit_m = diff_map[ys, xs] >= 9.0
             motion_score += hit_m.astype(np.int16)
         m_runs = [
             (st, ln)
-            for (st, ln) in _find_circular_runs(motion_score >= 3)
+            for (st, ln) in _find_circular_runs(motion_score >= 2)
             if 2 <= ln <= 28
         ]
         if m_runs:
@@ -2561,6 +2562,26 @@ def detect_fishing_wheel(
             best_g = max(gap_runs, key=lambda run: run[1])
             trim = 8
             target_runs = [((best_g[0] + trim) % 360, max(14, best_g[1] - trim * 2))]
+
+    # Inner-band (0.84R..0.92R) color-agnostic thickness fallback:
+    # Even when the target bar is the EXACT SAME TEAL color as the thin base ring (e.g. [69,121,114] vs [67,97,106]),
+    # the target bar extends inward to 0.85R..0.92R where the rest of the circle is pure dark interior!
+    if not target_runs:
+        inner_bar = np.zeros(360, dtype=np.int16)
+        for pix in ring_samples[:6]:  # strictly inside the thin teal ring (0.84R..0.92R)
+            dd_in = np.sum(np.abs(pix - med_in), axis=1)
+            inner_bar += (dd_in >= 42.0).astype(np.int16)
+        if needle_angle is not None:
+            na_int = int(round(needle_angle))
+            for d in range(-12, 13):
+                inner_bar[(na_int + d) % 360] = 0
+        ib_runs = [
+            (st, ln)
+            for (st, ln) in _find_circular_runs(inner_bar >= 3)
+            if 24 <= ln <= 82
+        ]
+        if ib_runs:
+            target_runs = [max(ib_runs, key=lambda run: run[1])]
 
     # Geometric thickness fallback: even if the target arc is muted teal/slate-blue (almost the
     # same RGB as the thin teal ring!), it is 2x thicker radially -> thick_count >= med + 2!
@@ -4444,7 +4465,14 @@ class FarmBotHUD:
                             cached_arc_hits = 0
 
                 # Once target arc is confirmed for 2 frames, skip ring scan for 2x faster needle tracking!
+                # If wheel has been visible >= 0.40s with < 2 moved frames, static detector is likely stuck
+                # on a stationary dock/background patch while a dark needle is spinning -> switch to motion mode!
                 need_target = (cached_arc is None) or (cached_arc_hits < 2)
+                use_motion_first = (
+                    wheel_seen_start > 0.0
+                    and (now - wheel_seen_start) >= 0.40
+                    and moved_frames < 2
+                )
                 visible, needle_deg, arc, cur_rgb = detect_fishing_wheel(
                     cx,
                     cy,
@@ -4454,6 +4482,7 @@ class FarmBotHUD:
                     debug_out=round_dbg,
                     prev_rgb=prev_wheel_rgb,
                     prev_needle_hint=prev_needle,
+                    prefer_motion=use_motion_first,
                 )
                 now = time.time()
 
