@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.41"
+APP_VERSION = "2.5.42"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -390,6 +390,79 @@ def fast_focus_space_hop(fivem_hwnd: int, prev_hwnd: int):
             started_in_fivem = (fx <= prev_pos[0] <= fx + fw) and (fy <= prev_pos[1] <= fy + fh)
             now_in_fivem = (fx <= cur_pos[0] <= fx + fw) and (fy <= cur_pos[1] <= fy + fh)
             if (not started_in_fivem) and now_in_fivem:
+                user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+
+
+def fast_focus_hold_e_hop(fivem_hwnd: int, prev_hwnd: int, hold: float = 1.20, pre_wait: float = 0.035):
+    """
+    Fast, zero-yank atomic focus hop for holding E in FiveM:
+    - Uses AttachThreadInput (no HWND_TOPMOST flash / no heavy window yank)
+    - Waits briefly if user is mid-mouse-drag on Monitor 2
+    - Only restores cursor if FiveM actually pulled it inside FiveM's window (never yanks user's mouse!)
+    - Returns keyboard/window focus back to prev_hwnd immediately after releasing E
+    """
+    if not fivem_hwnd:
+        return
+    t_wait = time.time()
+    while (user32.GetAsyncKeyState(0x01) & 0x8000) and (time.time() - t_wait) < 0.40:
+        time.sleep(0.02)
+
+    prev_pos = get_cursor_pos()
+    frect = get_window_rect(fivem_hwnd)
+    started_in_fivem = False
+    if frect:
+        fx, fy, fw, fh = frect
+        started_in_fivem = (fx <= prev_pos[0] <= fx + fw) and (fy <= prev_pos[1] <= fy + fh)
+
+    cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+    fg_tid = user32.GetWindowThreadProcessId(prev_hwnd, None) if prev_hwnd else 0
+    tgt_tid = user32.GetWindowThreadProcessId(fivem_hwnd, None)
+    att_cf = att_ct = att_ft = False
+    try:
+        try:
+            user32.AllowSetForegroundWindow(0xFFFFFFFF)
+        except Exception:
+            pass
+        if fg_tid and fg_tid != cur_tid:
+            att_cf = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+        if tgt_tid and tgt_tid != cur_tid:
+            att_ct = bool(user32.AttachThreadInput(cur_tid, tgt_tid, True))
+        if fg_tid and tgt_tid and fg_tid != tgt_tid:
+            att_ft = bool(user32.AttachThreadInput(fg_tid, tgt_tid, True))
+
+        if user32.IsIconic(fivem_hwnd):
+            user32.ShowWindow(fivem_hwnd, SW_RESTORE)
+        user32.SetForegroundWindow(fivem_hwnd)
+        if user32.GetForegroundWindow() != fivem_hwnd:
+            user32.BringWindowToTop(fivem_hwnd)
+            user32.SetForegroundWindow(fivem_hwnd)
+
+        time.sleep(max(0.025, pre_wait))
+        if not started_in_fivem and frect:
+            cp = get_cursor_pos()
+            if (frect[0] <= cp[0] <= frect[0] + frect[2]) and (frect[1] <= cp[1] <= frect[1] + frect[3]):
+                user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+
+        send_hold_e(hold=hold)
+        time.sleep(0.012)
+
+        if prev_hwnd and prev_hwnd != fivem_hwnd:
+            user32.SetForegroundWindow(prev_hwnd)
+    except Exception:
+        pass
+    finally:
+        try:
+            if att_ft:
+                user32.AttachThreadInput(fg_tid, tgt_tid, False)
+            if att_cf:
+                user32.AttachThreadInput(cur_tid, fg_tid, False)
+            if att_ct:
+                user32.AttachThreadInput(cur_tid, tgt_tid, False)
+        except Exception:
+            pass
+        if not started_in_fivem and frect:
+            cur_pos = get_cursor_pos()
+            if (frect[0] <= cur_pos[0] <= frect[0] + frect[2]) and (frect[1] <= cur_pos[1] <= frect[1] + frect[3]):
                 user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
 
 
@@ -4324,8 +4397,8 @@ class FarmBotHUD:
                 restore_window(hwnd)
                 focus_window(hwnd)
 
-        def _do_hold_e(reason: str, focus_wait: float = 0.65, restore_after: bool = True) -> bool:
-            """Hold E to cast and return IMMEDIATELY (0s post-E sleep!) so we never miss a fast wheel."""
+        def _do_hold_e(reason: str, focus_wait: float = 0.035, restore_after: bool = True, hold: float = 1.20) -> bool:
+            """Ultra-fast atomic Hold-E hop (0s post-E sleep, zero mouse yank!) so user barely feels it."""
             nonlocal last_e_ts, last_wheel_ts, consecutive_e_no_wheel, post_e_panel_check_ts
             nonlocal pending_return_after_space
             fivem_hwnd = (
@@ -4338,30 +4411,19 @@ class FarmBotHUD:
                 return False
             self.last_fivem_hwnd = fivem_hwnd
             prev_hwnd = user32.GetForegroundWindow()
-            prev_pos = get_cursor_pos()
             was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
             self._set_status(reason, "#38bdf8")
-            if not was_in_fivem:
-                _focus_fivem_reliable(fivem_hwnd)
-            if focus_wait > 0:
-                if self.stop_event.wait(focus_wait):
-                    return False
-            # Re-verify FiveM still has focus right before holding E
-            if user32.GetForegroundWindow() != fivem_hwnd:
-                _focus_fivem_reliable(fivem_hwnd)
-                time.sleep(0.05)
-            send_hold_e(hold=1.55)
-            if restore_after:
-                if not was_in_fivem:
-                    time.sleep(0.06)
-                    if prev_hwnd and prev_hwnd != fivem_hwnd:
-                        focus_window(prev_hwnd)
-                    user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
-                    time.sleep(0.015)
-                    user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+            if was_in_fivem:
+                send_hold_e(hold=hold)
+            elif restore_after:
+                fast_focus_hold_e_hop(fivem_hwnd, prev_hwnd, hold=hold, pre_wait=focus_wait)
             else:
-                if not was_in_fivem:
-                    pending_return_after_space = (prev_hwnd, prev_pos)
+                prev_pos = get_cursor_pos()
+                _focus_fivem_reliable(fivem_hwnd)
+                if focus_wait > 0 and self.stop_event.wait(focus_wait):
+                    return False
+                send_hold_e(hold=hold)
+                pending_return_after_space = (prev_hwnd, prev_pos)
             last_e_ts = time.time()
             last_wheel_ts = last_e_ts
             consecutive_e_no_wheel += 1
@@ -4370,16 +4432,17 @@ class FarmBotHUD:
             self._set_status("🎣 กด E ค้างเหวี่ยงเบ็ดแล้ว! กำลังรอวงตกปลาขึ้น...", "#4ade80")
             return False
 
-        # On bot start: let Start button click release cleanly (0.18s), then focus FiveM -> wait 2s -> Hold E -> keep focus until first SPACE finishes -> restore mouse!
+        # On bot start: brief 0.20s release -> fast atomic focus hop + Hold E -> immediately return focus & mouse!
         if not self.stop_event.is_set():
-            time.sleep(0.18)
+            time.sleep(0.20)
             cx0, cy0, rad0 = _get_active_wheel_circle()
             vis0, _, _, _ = detect_fishing_wheel(cx0, cy0, rad0, sat_thresh=int(self.fish_sat_var.get()))
             if not vis0:
                 if _do_hold_e(
-                    "🎣 โฟกัสจอเกมแล้ว -> รอ 2 วิ กด E ค้าง (จะคืนเมาส์หลังกด SPACE เสร็จ)...",
-                    focus_wait=2.0,
-                    restore_after=False,
+                    "🎣 เริ่มบอทตกปลา -> สลับไปกด E ค้างแบบไวแล้วคืนเมาส์ทันที...",
+                    focus_wait=0.20,
+                    restore_after=True,
+                    hold=1.25,
                 ):
                     return
 
@@ -4513,7 +4576,7 @@ class FarmBotHUD:
                                 # Only press E if we actually exited fishing mode (panel vanished)!
                                 # If FISHING SYSTEM panel is still up, keep watching immediately so we never miss the next wheel!
                                 if not (panel_seen_while_fishing and fh_m and is_fishing_panel_visible(fh_m)):
-                                    if _do_hold_e("🎣 พลาดรอบเมื่อกี้ (หลุดโหมดตก) -> กด E ค้างเข้าตกใหม่ทันที!", focus_wait=0.35):
+                                    if _do_hold_e("🎣 พลาดรอบเมื่อกี้ (หลุดโหมดตก) -> สลับกด E ค้างแบบไว!", focus_wait=0.035):
                                         return
                         continue
 
