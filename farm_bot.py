@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.39"
+APP_VERSION = "2.5.40"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -364,8 +364,8 @@ def fast_focus_space_hop(fivem_hwnd: int, prev_hwnd: int):
             user32.BringWindowToTop(fivem_hwnd)
             user32.SetForegroundWindow(fivem_hwnd)
 
-        time.sleep(0.028)
-        send_space_key(hold=0.056, post_delay=0.006)
+        time.sleep(0.022)
+        send_space_key(hold=0.054, post_delay=0.005)
 
         if prev_hwnd and prev_hwnd != fivem_hwnd:
             user32.SetForegroundWindow(prev_hwnd)
@@ -4735,11 +4735,11 @@ class FarmBotHUD:
                     prev_needle = needle_deg
                     prev_ts = now
 
-                    # Fire SPACE only after needle has genuinely rotated >= 6 deg clockwise (2+ frames)
+                    # Fire SPACE only after needle has genuinely rotated >= 4.5 deg clockwise (2+ frames)
                     # AND target arc is confirmed stationary (cached_arc_hits >= 2)!
                     if (
                         moved_frames >= 2
-                        and total_cw_travel >= 6.0
+                        and total_cw_travel >= 4.5
                         and cached_arc is not None
                         and cached_arc_hits >= 2
                         and (now - last_press_ts) >= 0.45
@@ -4749,7 +4749,8 @@ class FarmBotHUD:
                         was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
                         # Clamp pred_omega to [125, 230] deg/s so neither an initial slow-frame dip
                         # nor a 1-frame spike can skew timing!
-                        eff_lead_ms = (lead_ms + 15) if was_in_fivem else (lead_ms + 160)
+                        # Unfocused +195ms lead lands dead-center on all angles including 69..72 deg!
+                        eff_lead_ms = (lead_ms + 15) if was_in_fivem else (lead_ms + 195)
                         margin = min(7.5 if was_in_fivem else 6.0, arc_len * 0.25)
                         pred_omega = max(125.0, min(omega, 230.0))
                         pred_deg = (needle_deg + pred_omega * (eff_lead_ms / 1000.0)) % 360.0
