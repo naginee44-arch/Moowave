@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.35"
+APP_VERSION = "2.5.36"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -4263,6 +4263,7 @@ class FarmBotHUD:
         auto_circle_frect: tuple[int, int, int, int] | None = None
         last_auto_scan_ts = 0.0
         eat_thread: threading.Thread | None = None
+        bait_thread: threading.Thread | None = None
         pending_return_after_space: tuple[int, tuple[int, int]] | None = None
         round_dbg: dict = {}
         prev_wheel_rgb = None
@@ -4616,8 +4617,12 @@ class FarmBotHUD:
                                     eat_thread = threading.Thread(target=_bg_eat, daemon=True)
                                     eat_thread.start()
 
-                    # Periodically read real bait count ('เหยื่อตกปลา > NNN') between wheels (never during active wheel!)
-                    if (now - last_bait_read_ts) >= 4.0:
+                    # Non-blocking periodic bait OCR ('เหยื่อตกปลา > NNN') in a background thread
+                    # so _fishing_loop NEVER stalls for OCR right when a fishing wheel spawns!
+                    if (
+                        (now - last_bait_read_ts) >= 5.0
+                        and (bait_thread is None or not bait_thread.is_alive())
+                    ):
                         last_bait_read_ts = now
                         fh_bait = (
                             self.last_fivem_hwnd
@@ -4626,26 +4631,36 @@ class FarmBotHUD:
                         )
                         if fh_bait and is_fishing_panel_visible(fh_bait):
                             panel_seen_while_fishing = True
-                            bait_val = read_fishing_bait_count(fh_bait)
-                            if bait_val is not None:
-                                _update_bait_badge(bait_val)
-                                if bait_val == 0:
-                                    zero_bait_streak += 1
-                                    if (
-                                        bool(self.fish_stop_enabled_var.get())
-                                        and zero_bait_streak >= 3
-                                        and (now - last_wheel_ts) >= 8.0
-                                    ):
-                                        self.root.after(
-                                            0,
-                                            lambda cnt=self.fish_run_count: self.stop_bot(
-                                                f"🎉 เหยื่อหมดแล้ว (เหลือ 0) — ตกได้ {cnt} ตัว -> หยุดบอทอัตโนมัติ!",
-                                                "#22c55e",
-                                            ),
-                                        )
-                                        return
-                                else:
-                                    zero_bait_streak = 0
+
+                            def _bg_bait_ocr(fh=fh_bait):
+                                nonlocal zero_bait_streak
+                                try:
+                                    bv = read_fishing_bait_count(fh)
+                                    if bv is not None:
+                                        _update_bait_badge(bv)
+                                        if bv == 0:
+                                            zero_bait_streak += 1
+                                        else:
+                                            zero_bait_streak = 0
+                                except Exception:
+                                    pass
+
+                            bait_thread = threading.Thread(target=_bg_bait_ocr, daemon=True)
+                            bait_thread.start()
+
+                    if (
+                        bool(self.fish_stop_enabled_var.get())
+                        and zero_bait_streak >= 3
+                        and (now - last_wheel_ts) >= 8.0
+                    ):
+                        self.root.after(
+                            0,
+                            lambda cnt=self.fish_run_count: self.stop_bot(
+                                f"🎉 เหยื่อหมดแล้ว (เหลือ 0) — ตกได้ {cnt} ตัว -> หยุดบอทอัตโนมัติ!",
+                                "#22c55e",
+                            ),
+                        )
+                        return
 
                     # If no wheel appeared for idle_e_sec (e.g. missed SPACE and exited fishing), hold E to re-enter!
                     if auto_e and (now - last_wheel_ts) >= idle_e_sec and (now - last_e_ts) >= idle_e_sec:
@@ -4722,11 +4737,11 @@ class FarmBotHUD:
                     prev_needle = needle_deg
                     prev_ts = now
 
-                    # Fire SPACE only after needle has genuinely rotated >= 6 deg clockwise
+                    # Fire SPACE as soon as needle has genuinely rotated >= 3 deg clockwise
                     # AND target arc is confirmed stationary (cached_arc_hits >= 2)!
                     if (
-                        moved_frames >= 2
-                        and total_cw_travel >= 6.0
+                        moved_frames >= 1
+                        and total_cw_travel >= 3.0
                         and cached_arc is not None
                         and cached_arc_hits >= 2
                         and (now - last_press_ts) >= 0.45
@@ -4740,10 +4755,11 @@ class FarmBotHUD:
                         margin = min(4.0 if was_in_fivem else 6.0, arc_len * 0.25)
                         pred_omega = max(125.0, min(omega, 230.0))
                         pred_deg = (needle_deg + pred_omega * (eff_lead_ms / 1000.0)) % 360.0
-                        # When unfocused (cross-monitor), ONLY fire on pred_deg — never fire on needle_deg
-                        # already inside the arc (by the time focus switches, needle would be 40+ deg past the arc!).
+                        # Fire on pred_deg inside arc, OR if needle spawned right next to/inside
+                        # the first 65% of the arc (where pred_deg already overshot past arc_end)
+                        # so we NEVER skip an entire 2.3s wheel without pressing SPACE!
                         should_fire = _angle_in_arc(pred_deg, arc_start, arc_len, margin=margin) or (
-                            was_in_fivem and _angle_in_arc(needle_deg, arc_start, arc_len, margin=margin)
+                            _angle_in_arc(needle_deg, arc_start, arc_len * 0.65, margin=0.0)
                         )
                         if should_fire:
                             fivem_hwnd = (
