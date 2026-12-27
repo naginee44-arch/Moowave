@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.37"
+APP_VERSION = "2.5.38"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -4735,11 +4735,11 @@ class FarmBotHUD:
                     prev_needle = needle_deg
                     prev_ts = now
 
-                    # Fire SPACE as soon as needle has genuinely rotated >= 3 deg clockwise
+                    # Fire SPACE only after needle has genuinely rotated >= 6 deg clockwise (2+ frames)
                     # AND target arc is confirmed stationary (cached_arc_hits >= 2)!
                     if (
-                        moved_frames >= 1
-                        and total_cw_travel >= 3.0
+                        moved_frames >= 2
+                        and total_cw_travel >= 6.0
                         and cached_arc is not None
                         and cached_arc_hits >= 2
                         and (now - last_press_ts) >= 0.45
@@ -4748,16 +4748,15 @@ class FarmBotHUD:
                         prev_hwnd = user32.GetForegroundWindow()
                         was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
                         # Clamp pred_omega to [125, 230] deg/s so neither an initial slow-frame dip
-                        # (which caused late misses at w=72..86!) nor a 1-frame spike can skew timing!
-                        eff_lead_ms = (lead_ms + 25) if was_in_fivem else (lead_ms + 160)
-                        margin = min(4.0 if was_in_fivem else 6.0, arc_len * 0.25)
+                        # nor a 1-frame spike can skew timing!
+                        eff_lead_ms = (lead_ms + 15) if was_in_fivem else (lead_ms + 160)
+                        margin = min(7.5 if was_in_fivem else 6.0, arc_len * 0.25)
                         pred_omega = max(125.0, min(omega, 230.0))
                         pred_deg = (needle_deg + pred_omega * (eff_lead_ms / 1000.0)) % 360.0
-                        # Fire on pred_deg inside arc, OR if needle spawned right next to/inside
-                        # the first 65% of the arc (where pred_deg already overshot past arc_end)
-                        # so we NEVER skip an entire 2.3s wheel without pressing SPACE!
+                        # When unfocused (cross-monitor), ONLY fire on pred_deg — never fire on needle_deg
+                        # already deep inside the arc (by the time focus switches, needle would be past arc_end!).
                         should_fire = _angle_in_arc(pred_deg, arc_start, arc_len, margin=margin) or (
-                            _angle_in_arc(needle_deg, arc_start, arc_len * 0.65, margin=0.0)
+                            was_in_fivem and _angle_in_arc(needle_deg, arc_start, arc_len, margin=margin)
                         )
                         if should_fire:
                             fivem_hwnd = (
