@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.36"
+APP_VERSION = "2.5.37"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -4254,6 +4254,7 @@ class FarmBotHUD:
         pressed_this_wheel = False
         panel_seen_while_fishing = False
         post_space_check_ts = 0.0
+        post_e_panel_check_ts = 0.0
         invisible_streak = 0
         consecutive_e_no_wheel = 0
         consecutive_e_no_panel = 0
@@ -4324,9 +4325,9 @@ class FarmBotHUD:
                 focus_window(hwnd)
 
         def _do_hold_e(reason: str, focus_wait: float = 0.65, restore_after: bool = True) -> bool:
-            """Hold E to cast. Returns True if auto-stop triggered (bait empty / bag full)."""
-            nonlocal last_e_ts, last_wheel_ts, consecutive_e_no_wheel, consecutive_e_no_panel
-            nonlocal pending_return_after_space, last_bait_read_ts, zero_bait_streak
+            """Hold E to cast and return IMMEDIATELY (0s post-E sleep!) so we never miss a fast wheel."""
+            nonlocal last_e_ts, last_wheel_ts, consecutive_e_no_wheel, post_e_panel_check_ts
+            nonlocal pending_return_after_space
             fivem_hwnd = (
                 self.last_fivem_hwnd
                 if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd))
@@ -4352,7 +4353,7 @@ class FarmBotHUD:
             send_hold_e(hold=1.55)
             if restore_after:
                 if not was_in_fivem:
-                    time.sleep(0.08)
+                    time.sleep(0.06)
                     if prev_hwnd and prev_hwnd != fivem_hwnd:
                         focus_window(prev_hwnd)
                     user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
@@ -4364,49 +4365,8 @@ class FarmBotHUD:
             last_e_ts = time.time()
             last_wheel_ts = last_e_ts
             consecutive_e_no_wheel += 1
-
-            # Verify FISHING SYSTEM panel + read real bait count ('เหยื่อตกปลา > NNN')
-            # Give FiveM 2.4s to finish cast animation before checking panel, and NEVER
-            # recursively spam-stop on a single missed cast!
-            if bool(self.fish_stop_enabled_var.get()) and not self.stop_event.is_set():
-                self.stop_event.wait(2.4)
-                if not self.stop_event.is_set():
-                    if is_fishing_panel_visible(fivem_hwnd):
-                        panel_seen_while_fishing = True
-                        consecutive_e_no_panel = 0
-                        bait_now = read_fishing_bait_count(fivem_hwnd)
-                        last_bait_read_ts = time.time()
-                        if bait_now is not None:
-                            _update_bait_badge(bait_now)
-                            if bait_now == 0:
-                                zero_bait_streak += 1
-                                if zero_bait_streak >= 3:
-                                    self.root.after(
-                                        0,
-                                        lambda cnt=self.fish_run_count: self.stop_bot(
-                                            f"🎉 เหยื่อหมดแล้ว (เหลือ 0) — ตกได้ {cnt} ตัว -> หยุดบอทอัตโนมัติ!",
-                                            "#22c55e",
-                                        ),
-                                    )
-                                    return True
-                            else:
-                                zero_bait_streak = 0
-                    else:
-                        consecutive_e_no_panel += 1
-                        # Only stop immediately if last known bait was already 0..1 AND E failed 2+ times
-                        if (
-                            self.fish_bait_count is not None
-                            and self.fish_bait_count <= 1
-                            and consecutive_e_no_panel >= 2
-                        ):
-                            self.root.after(
-                                0,
-                                lambda cnt=self.fish_run_count: self.stop_bot(
-                                    f"🎉 เหยื่อหมดแล้ว (เหลือ 0) — ตกได้ {cnt} ตัว -> หยุดบอทอัตโนมัติ!",
-                                    "#22c55e",
-                                ),
-                            )
-                            return True
+            # Schedule non-blocking panel check 2.4s later (NEVER block _fishing_loop here!)
+            post_e_panel_check_ts = last_e_ts + 2.4
             self._set_status("🎣 กด E ค้างเหวี่ยงเบ็ดแล้ว! กำลังรอวงตกปลาขึ้น...", "#4ade80")
             return False
 
@@ -4543,10 +4503,18 @@ class FarmBotHUD:
                         total_cw_travel = 0.0
                         omega = 150.0
                         if auto_e and (now - last_e_ts) >= 3.0:
-                            self.stop_event.wait(1.5)
+                            self.stop_event.wait(0.8)
                             if not self.stop_event.is_set():
-                                if _do_hold_e("🎣 พลาดรอบเมื่อกี้ (รอ 1.5 วิ) -> กด E ค้างเข้าตกใหม่ทันที!"):
-                                    return
+                                fh_m = (
+                                    self.last_fivem_hwnd
+                                    if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd))
+                                    else find_fivem_window()
+                                )
+                                # Only press E if we actually exited fishing mode (panel vanished)!
+                                # If FISHING SYSTEM panel is still up, keep watching immediately so we never miss the next wheel!
+                                if not (panel_seen_while_fishing and fh_m and is_fishing_panel_visible(fh_m)):
+                                    if _do_hold_e("🎣 พลาดรอบเมื่อกี้ (หลุดโหมดตก) -> กด E ค้างเข้าตกใหม่ทันที!", focus_wait=0.35):
+                                        return
                         continue
 
                     round_dbg.clear()
@@ -4558,6 +4526,35 @@ class FarmBotHUD:
                     moved_frames = 0
                     total_cw_travel = 0.0
                     omega = 150.0
+
+                    # Non-blocking post-E panel check (2.4s after _do_hold_e, only while no wheel is active)
+                    if post_e_panel_check_ts > 0.0 and now >= post_e_panel_check_ts:
+                        post_e_panel_check_ts = 0.0
+                        fh_pe = (
+                            self.last_fivem_hwnd
+                            if (self.last_fivem_hwnd and user32.IsWindow(self.last_fivem_hwnd))
+                            else find_fivem_window()
+                        )
+                        if fh_pe:
+                            if is_fishing_panel_visible(fh_pe):
+                                panel_seen_while_fishing = True
+                                consecutive_e_no_panel = 0
+                            else:
+                                consecutive_e_no_panel += 1
+                                if (
+                                    bool(self.fish_stop_enabled_var.get())
+                                    and self.fish_bait_count is not None
+                                    and self.fish_bait_count <= 1
+                                    and consecutive_e_no_panel >= 2
+                                ):
+                                    self.root.after(
+                                        0,
+                                        lambda cnt=self.fish_run_count: self.stop_bot(
+                                            f"🎉 เหยื่อหมดแล้ว (เหลือ 0) — ตกได้ {cnt} ตัว -> หยุดบอทอัตโนมัติ!",
+                                            "#22c55e",
+                                        ),
+                                    )
+                                    return
 
                     # Fast post-SPACE miss check (~2.2s after pressing SPACE):
                     # If the 'FISHING SYSTEM' panel was visible while fishing and vanished after SPACE,
@@ -4693,6 +4690,7 @@ class FarmBotHUD:
                 invisible_streak = 0
                 consecutive_e_no_wheel = 0
                 consecutive_e_no_panel = 0
+                post_e_panel_check_ts = 0.0
                 last_wheel_ts = now
                 if wheel_seen_start == 0.0:
                     wheel_seen_start = now
