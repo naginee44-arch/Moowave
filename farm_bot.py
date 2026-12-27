@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.38"
+APP_VERSION = "2.5.39"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -559,14 +559,14 @@ def double_click_at(x: int, y: int, rest_pos: tuple[int, int] | None = None):
     tx, ty = int(x), int(y)
     extra = ctypes.c_ulong(0)
     user32.SetCursorPos(tx - 1, ty)
-    time.sleep(0.02)
+    time.sleep(0.012)
     move_nudge = INPUT(
         type=INPUT_MOUSE,
         mi=MOUSEINPUT(1, 0, 0, MOUSEEVENTF_MOVE, 0, ctypes.pointer(extra)),
     )
     user32.SendInput(1, ctypes.byref(move_nudge), ctypes.sizeof(INPUT))
     user32.SetCursorPos(tx, ty)
-    time.sleep(0.04)
+    time.sleep(0.018)
 
     down = INPUT(
         type=INPUT_MOUSE,
@@ -579,19 +579,19 @@ def double_click_at(x: int, y: int, rest_pos: tuple[int, int] | None = None):
 
     # Click #1: blurs Search <input> and focuses the item slot in Chromium NUI
     user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(INPUT))
-    time.sleep(0.03)
+    time.sleep(0.020)
     user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
-    time.sleep(0.08)
+    time.sleep(0.040)
 
-    # Click #2 & #3: crisp double-click (55ms apart) -> guaranteed CEF dblclick!
+    # Click #2 & #3: crisp double-click (40ms apart) -> guaranteed CEF dblclick!
     user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(INPUT))
-    time.sleep(0.035)
+    time.sleep(0.020)
     user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
-    time.sleep(0.055)
+    time.sleep(0.040)
     user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(INPUT))
-    time.sleep(0.035)
+    time.sleep(0.020)
     user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
-    time.sleep(0.10)
+    time.sleep(0.040)
 
     if rest_pos is not None:
         user32.SetCursorPos(int(rest_pos[0]), int(rest_pos[1]))
@@ -5065,27 +5065,29 @@ class FarmBotHUD:
 
         ate = False
         found_any = False
+        cleared_search = False
         for query in food_queries:
             if _is_aborted():
                 break
-            if not self._is_inventory_open(fivem_hwnd):
-                send_scan_key(SCAN_T, hold=0.05)
-                time.sleep(0.22)
             self._set_status(f"ค้นหา '{query}' ในกระเป๋า...", "#f97316")
             paste_text_at(search_pos[0], search_pos[1], query)
-            if _wait(0.22):
+            if _wait(0.08):
                 break
             if not has_item_in_slot(slot1_pos[0], slot1_pos[1]):
-                continue
+                if _wait(0.10):
+                    break
+                if not has_item_in_slot(slot1_pos[0], slot1_pos[1]):
+                    continue
 
             found_any = True
             self._set_status("เจอข้าวแล้ว -> ดับเบิลคลิกกินข้าวทันที!", "#4ade80")
             double_click_at(slot1_pos[0], slot1_pos[1], rest_pos=(slot1_pos[0] + 120, slot1_pos[1]))
-            # Immediately clear Search bar and close inventory — eating finishes in background!
-            time.sleep(0.12)
-            if self._is_inventory_open(fivem_hwnd):
+            # Immediately clear Search bar once and close inventory — eating finishes in background!
+            time.sleep(0.06)
+            if self._is_inventory_open(fivem_hwnd, allow_ocr=False):
                 paste_text_at(search_pos[0], search_pos[1], "")
-                time.sleep(0.05)
+                cleared_search = True
+                time.sleep(0.03)
             ate = True
             self.last_eat_ts = time.time()
             break
@@ -5097,10 +5099,10 @@ class FarmBotHUD:
             else:
                 self._set_status("ดับเบิลคลิกข้าวแล้วแต่ค่าหิวยังไม่เพิ่ม", "#fbbf24")
 
-        # Clear search bar if inventory is still open before closing
-        if self._is_inventory_open(fivem_hwnd):
+        # Clear search bar only if not already cleared
+        if not cleared_search and self._is_inventory_open(fivem_hwnd, allow_ocr=False):
             paste_text_at(search_pos[0], search_pos[1], "")
-            time.sleep(0.05)
+            time.sleep(0.03)
         self._close_inventory_and_reopen_farm(fivem_hwnd, reopen_farm=reopen_farm)
 
         if not was_in_fivem:
