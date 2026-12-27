@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.40"
+APP_VERSION = "2.5.41"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -4735,11 +4735,14 @@ class FarmBotHUD:
                     prev_needle = needle_deg
                     prev_ts = now
 
-                    # Fire SPACE only after needle has genuinely rotated >= 4.5 deg clockwise (2+ frames)
-                    # AND target arc is confirmed stationary (cached_arc_hits >= 2)!
+                    # Fire SPACE ONLY after the wheel is past fade-in (>= 0.22s) AND the needle has
+                    # genuinely spun >= 8.0 deg clockwise across >= 3 frames (so it NEVER fires
+                    # before the needle actually starts running!) AND target arc is confirmed stationary.
                     if (
-                        moved_frames >= 2
-                        and total_cw_travel >= 4.5
+                        wheel_seen_start > 0.0
+                        and (now - wheel_seen_start) >= 0.22
+                        and moved_frames >= 3
+                        and total_cw_travel >= 8.0
                         and cached_arc is not None
                         and cached_arc_hits >= 2
                         and (now - last_press_ts) >= 0.45
