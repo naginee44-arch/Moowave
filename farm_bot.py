@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.34"
+APP_VERSION = "2.5.35"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -364,8 +364,8 @@ def fast_focus_space_hop(fivem_hwnd: int, prev_hwnd: int):
             user32.BringWindowToTop(fivem_hwnd)
             user32.SetForegroundWindow(fivem_hwnd)
 
-        time.sleep(0.016)
-        send_space_key(hold=0.052, post_delay=0.004)
+        time.sleep(0.028)
+        send_space_key(hold=0.056, post_delay=0.006)
 
         if prev_hwnd and prev_hwnd != fivem_hwnd:
             user32.SetForegroundWindow(prev_hwnd)
@@ -2164,9 +2164,6 @@ def _parse_bait_number(ocr_text: str) -> int | None:
     nums = re.findall(r"(?<![xX×])\b(\d{1,5})\b", segment)
     if nums:
         return int(nums[-1])
-    # Windows OCR often reads a single cyan '0' as 'O'/'o'/'Q'
-    if re.search(r"(?:[>»]|BALANCE)\s*[OoQ](?:\s|$)", txt, re.IGNORECASE):
-        return 0
     if idx != -1:
         nums_all = re.findall(r"(?<![xX×])\b(\d{1,5})\b", txt)
         if nums_all:
@@ -4368,9 +4365,10 @@ class FarmBotHUD:
             consecutive_e_no_wheel += 1
 
             # Verify FISHING SYSTEM panel + read real bait count ('เหยื่อตกปลา > NNN')
-            # Always check even if panel wasn't seen before (e.g. started bot when bait was already 0!)
+            # Give FiveM 2.4s to finish cast animation before checking panel, and NEVER
+            # recursively spam-stop on a single missed cast!
             if bool(self.fish_stop_enabled_var.get()) and not self.stop_event.is_set():
-                self.stop_event.wait(1.4)
+                self.stop_event.wait(2.4)
                 if not self.stop_event.is_set():
                     if is_fishing_panel_visible(fivem_hwnd):
                         panel_seen_while_fishing = True
@@ -4381,24 +4379,25 @@ class FarmBotHUD:
                             _update_bait_badge(bait_now)
                             if bait_now == 0:
                                 zero_bait_streak += 1
-                                self.stop_event.wait(0.8)
-                                if not self.stop_event.is_set():
-                                    bait_chk2 = read_fishing_bait_count(fivem_hwnd)
-                                    if bait_chk2 == 0 or not is_fishing_panel_visible(fivem_hwnd):
-                                        self.root.after(
-                                            0,
-                                            lambda cnt=self.fish_run_count: self.stop_bot(
-                                                f"🎉 เหยื่อหมดแล้ว (เหลือ 0) — ตกได้ {cnt} ตัว -> หยุดบอทอัตโนมัติ!",
-                                                "#22c55e",
-                                            ),
-                                        )
-                                        return True
+                                if zero_bait_streak >= 3:
+                                    self.root.after(
+                                        0,
+                                        lambda cnt=self.fish_run_count: self.stop_bot(
+                                            f"🎉 เหยื่อหมดแล้ว (เหลือ 0) — ตกได้ {cnt} ตัว -> หยุดบอทอัตโนมัติ!",
+                                            "#22c55e",
+                                        ),
+                                    )
+                                    return True
                             else:
                                 zero_bait_streak = 0
                     else:
                         consecutive_e_no_panel += 1
-                        # If last known bait was <= 1 and E failed to open fishing panel -> bait is definitely 0!
-                        if self.fish_bait_count is not None and self.fish_bait_count <= 1:
+                        # Only stop immediately if last known bait was already 0..1 AND E failed 2+ times
+                        if (
+                            self.fish_bait_count is not None
+                            and self.fish_bait_count <= 1
+                            and consecutive_e_no_panel >= 2
+                        ):
                             self.root.after(
                                 0,
                                 lambda cnt=self.fish_run_count: self.stop_bot(
@@ -4407,25 +4406,6 @@ class FarmBotHUD:
                                 ),
                             )
                             return True
-                        # 2 consecutive failed E attempts when bait unknown (or 3 when bait > 1) -> stop!
-                        max_no_panel = 3 if (self.fish_bait_count is not None and self.fish_bait_count > 1) else 2
-                        if consecutive_e_no_panel >= max_no_panel:
-                            if self.fish_bait_count is not None and self.fish_bait_count > 1:
-                                msg = (
-                                    f"⚠️ กด E ไม่เข้าโหมดตกปลา {consecutive_e_no_panel} ครั้งติด "
-                                    f"(เหยื่อล่าสุดเหลือ {self.fish_bait_count} — กระเป๋าอาจเต็ม/หลุดจุดตก) -> หยุดบอท"
-                                )
-                            else:
-                                msg = f"🎉 เหยื่อหมด / กระเป๋าเต็ม (ตกได้ {self.fish_run_count} ตัว) -> หยุดบอทอัตโนมัติ!"
-                            self.root.after(0, lambda m=msg: self.stop_bot(m, "#f59e0b" if (self.fish_bait_count and self.fish_bait_count > 1) else "#22c55e"))
-                            return True
-                        # Retry once right away (~1.4s later)
-                        self.stop_event.wait(1.4)
-                        if not self.stop_event.is_set() and not is_fishing_panel_visible(fivem_hwnd):
-                            return _do_hold_e(
-                                f"🎣 กด E ไม่เข้าโหมดตกปลา (ลองซ้ำครั้งที่ {consecutive_e_no_panel + 1})...",
-                                focus_wait=0.55,
-                            )
             self._set_status("🎣 กด E ค้างเหวี่ยงเบ็ดแล้ว! กำลังรอวงตกปลาขึ้น...", "#4ade80")
             return False
 
@@ -4651,7 +4631,11 @@ class FarmBotHUD:
                                 _update_bait_badge(bait_val)
                                 if bait_val == 0:
                                     zero_bait_streak += 1
-                                    if bool(self.fish_stop_enabled_var.get()) and zero_bait_streak >= 2:
+                                    if (
+                                        bool(self.fish_stop_enabled_var.get())
+                                        and zero_bait_streak >= 3
+                                        and (now - last_wheel_ts) >= 8.0
+                                    ):
                                         self.root.after(
                                             0,
                                             lambda cnt=self.fish_run_count: self.stop_bot(
@@ -4666,7 +4650,7 @@ class FarmBotHUD:
                     # If no wheel appeared for idle_e_sec (e.g. missed SPACE and exited fishing), hold E to re-enter!
                     if auto_e and (now - last_wheel_ts) >= idle_e_sec and (now - last_e_ts) >= idle_e_sec:
                         if bool(self.fish_stop_enabled_var.get()):
-                            if self.fish_bait_count == 0 and consecutive_e_no_wheel >= 1:
+                            if self.fish_bait_count == 0 and consecutive_e_no_wheel >= 2:
                                 self.root.after(
                                     0,
                                     lambda cnt=self.fish_run_count: self.stop_bot(
@@ -4675,7 +4659,7 @@ class FarmBotHUD:
                                     ),
                                 )
                                 return
-                            max_idle_e = 4 if (self.fish_bait_count is not None and self.fish_bait_count > 0) else 3
+                            max_idle_e = 5 if (self.fish_bait_count is not None and self.fish_bait_count > 1) else 4
                             if consecutive_e_no_wheel >= max_idle_e:
                                 if self.fish_bait_count is not None and self.fish_bait_count > 0:
                                     msg = (
@@ -4733,7 +4717,7 @@ class FarmBotHUD:
                                 moved_frames += 1
                                 total_cw_travel += d_ang
                                 inst_omega = d_ang / dt
-                                if inst_omega <= 720.0:
+                                if 85.0 <= inst_omega <= 360.0:
                                     omega = 0.70 * inst_omega + 0.30 * omega
                     prev_needle = needle_deg
                     prev_ts = now
@@ -4750,13 +4734,11 @@ class FarmBotHUD:
                         arc_start, arc_len = cached_arc
                         prev_hwnd = user32.GetForegroundWindow()
                         was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
-                        # Fast, snappy SPACE trigger (both in-focus and cross-monitor) while capping
-                        # pred_omega <= 230 deg/s so 1-frame jitter spikes never fire early.
-                        # Unfocused sweet spot from telemetry (now that fast_focus_space_hop switches in ~1ms):
-                        # ~180ms pred lead with 7 deg inside-arc margin -> ~140ms before arc_start -> dead-center!
-                        eff_lead_ms = (lead_ms + 25) if was_in_fivem else (lead_ms + 135)
-                        margin = min(4.0 if was_in_fivem else 7.0, arc_len * 0.25)
-                        pred_omega = min(omega, 230.0)
+                        # Clamp pred_omega to [125, 230] deg/s so neither an initial slow-frame dip
+                        # (which caused late misses at w=72..86!) nor a 1-frame spike can skew timing!
+                        eff_lead_ms = (lead_ms + 25) if was_in_fivem else (lead_ms + 160)
+                        margin = min(4.0 if was_in_fivem else 6.0, arc_len * 0.25)
+                        pred_omega = max(125.0, min(omega, 230.0))
                         pred_deg = (needle_deg + pred_omega * (eff_lead_ms / 1000.0)) % 360.0
                         # When unfocused (cross-monitor), ONLY fire on pred_deg — never fire on needle_deg
                         # already inside the arc (by the time focus switches, needle would be 40+ deg past the arc!).
