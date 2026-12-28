@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.42"
+APP_VERSION = "2.5.43"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -4813,12 +4813,14 @@ class FarmBotHUD:
                         arc_start, arc_len = cached_arc
                         prev_hwnd = user32.GetForegroundWindow()
                         was_in_fivem = "fivem" in get_window_title(prev_hwnd).lower()
-                        # Clamp pred_omega to [125, 230] deg/s so neither an initial slow-frame dip
-                        # nor a 1-frame spike can skew timing!
-                        # Unfocused +195ms lead lands dead-center on all angles including 69..72 deg!
-                        eff_lead_ms = (lead_ms + 15) if was_in_fivem else (lead_ms + 195)
-                        margin = min(7.5 if was_in_fivem else 6.0, arc_len * 0.25)
-                        pred_omega = max(125.0, min(omega, 230.0))
+                        # Calibrated directly from live telemetry (2026-12-28):
+                        # - Firing 37..42 deg before arc_start (+195ms lead) missed EARLY 100% of the time!
+                        # - Firing 24..32 deg before arc_start hit 100% (8/8) dead-center in the 39-deg arc!
+                        # Unfocused +125ms lead (=170ms total) + 9 deg inside margin -> fires ~25 deg (125ms)
+                        # before arc_start and lands dead-center with ~19 deg safety margin on both sides!
+                        eff_lead_ms = (lead_ms + 15) if was_in_fivem else (lead_ms + 125)
+                        margin = min(7.5 if was_in_fivem else 9.0, arc_len * 0.28)
+                        pred_omega = max(135.0, min(omega, 210.0))
                         pred_deg = (needle_deg + pred_omega * (eff_lead_ms / 1000.0)) % 360.0
                         # When unfocused (cross-monitor), ONLY fire on pred_deg — never fire on needle_deg
                         # already deep inside the arc (by the time focus switches, needle would be past arc_end!).

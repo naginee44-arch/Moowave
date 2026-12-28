@@ -18,7 +18,7 @@ except Exception:
         pass
 
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.42"
+APP_VERSION = "2.5.43"
 PUBLISHER = "MooWave Studio"
 CREATE_NO_WINDOW = 0x08000000
 
