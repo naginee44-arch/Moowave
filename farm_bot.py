@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.44"
+APP_VERSION = "2.5.45"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -393,7 +393,7 @@ def fast_focus_space_hop(fivem_hwnd: int, prev_hwnd: int):
                 user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
 
 
-def fast_focus_hold_e_hop(fivem_hwnd: int, prev_hwnd: int, hold: float = 1.20, pre_wait: float = 0.035):
+def fast_focus_hold_e_hop(fivem_hwnd: int, prev_hwnd: int, hold: float = 1.45, pre_wait: float = 0.045):
     """
     Fast, zero-yank atomic focus hop for holding E in FiveM:
     - Uses AttachThreadInput (no HWND_TOPMOST flash / no heavy window yank)
@@ -4397,8 +4397,14 @@ class FarmBotHUD:
                 restore_window(hwnd)
                 focus_window(hwnd)
 
-        def _do_hold_e(reason: str, focus_wait: float = 0.035, restore_after: bool = True, hold: float = 1.20) -> bool:
-            """Ultra-fast atomic Hold-E hop (0s post-E sleep, zero mouse yank!) so user barely feels it."""
+        def _do_hold_e(
+            reason: str,
+            focus_wait: float = 0.045,
+            restore_after: bool = True,
+            hold: float = 1.45,
+            force_reliable_focus: bool = False,
+        ) -> bool:
+            """Hold E to cast. Uses zero-yank atomic hop during fishing, and guaranteed reliable focus on startup."""
             nonlocal last_e_ts, last_wheel_ts, consecutive_e_no_wheel, post_e_panel_check_ts
             nonlocal pending_return_after_space
             fivem_hwnd = (
@@ -4417,16 +4423,19 @@ class FarmBotHUD:
             self._set_status(reason, "#38bdf8")
             if was_in_fivem:
                 send_hold_e(hold=hold)
-            elif from_moowave:
-                # Coming from MooWave's own window (e.g. clicking '▶ เริ่มบอท'):
-                # MUST hand off focus from MooWave's foreground Tk main thread so Windows never blocks it!
+            elif force_reliable_focus or from_moowave:
+                # Guaranteed foreground switch (works even when MooWave HUD is overrideredirect(True)!):
+                prev_pos = get_cursor_pos()
                 _focus_fivem_reliable(fivem_hwnd)
                 if focus_wait > 0 and self.stop_event.wait(focus_wait):
                     return False
                 if user32.GetForegroundWindow() != fivem_hwnd:
                     _focus_fivem_reliable(fivem_hwnd)
-                    time.sleep(0.03)
+                    time.sleep(0.04)
                 send_hold_e(hold=hold)
+                if restore_after and prev_hwnd and prev_hwnd != fivem_hwnd and not from_moowave:
+                    focus_window(prev_hwnd)
+                    user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
             elif restore_after:
                 fast_focus_hold_e_hop(fivem_hwnd, prev_hwnd, hold=hold, pre_wait=focus_wait)
             else:
@@ -4444,17 +4453,18 @@ class FarmBotHUD:
             self._set_status("🎣 กด E ค้างเหวี่ยงเบ็ดแล้ว! กำลังรอวงตกปลาขึ้น...", "#4ade80")
             return False
 
-        # On bot start: brief 0.08s button release -> focus FiveM reliably via Tk main thread -> Hold E immediately!
+        # On bot start: brief 0.08s button release -> guaranteed reliable focus on FiveM -> Hold E (1.55s) immediately!
         if not self.stop_event.is_set():
             time.sleep(0.08)
             cx0, cy0, rad0 = _get_active_wheel_circle()
             vis0, _, _, _ = detect_fishing_wheel(cx0, cy0, rad0, sat_thresh=int(self.fish_sat_var.get()))
             if not vis0:
                 if _do_hold_e(
-                    "🎣 เริ่มบอทตกปลา -> สลับไปกด E ค้างทันที...",
-                    focus_wait=0.06,
+                    "🎣 เริ่มบอทตกปลา -> โฟกัสจอเกมและกด E ค้างทันที...",
+                    focus_wait=0.10,
                     restore_after=True,
-                    hold=1.25,
+                    hold=1.55,
+                    force_reliable_focus=True,
                 ):
                     return
 
