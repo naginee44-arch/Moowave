@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.45"
+APP_VERSION = "2.5.46"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -4421,10 +4421,9 @@ class FarmBotHUD:
             was_in_fivem = "fivem" in prev_title
             from_moowave = "moowave" in prev_title
             self._set_status(reason, "#38bdf8")
-            if was_in_fivem:
-                send_hold_e(hold=hold)
-            elif force_reliable_focus or from_moowave:
-                # Guaranteed foreground switch (works even when MooWave HUD is overrideredirect(True)!):
+            if force_reliable_focus or from_moowave:
+                # Guaranteed foreground switch (even if overrideredirect HUD left was_in_fivem=True
+                # while Tk still held mouse capture!):
                 prev_pos = get_cursor_pos()
                 _focus_fivem_reliable(fivem_hwnd)
                 if focus_wait > 0 and self.stop_event.wait(focus_wait):
@@ -4433,9 +4432,11 @@ class FarmBotHUD:
                     _focus_fivem_reliable(fivem_hwnd)
                     time.sleep(0.04)
                 send_hold_e(hold=hold)
-                if restore_after and prev_hwnd and prev_hwnd != fivem_hwnd and not from_moowave:
+                if restore_after and prev_hwnd and prev_hwnd != fivem_hwnd and not from_moowave and not was_in_fivem:
                     focus_window(prev_hwnd)
                     user32.SetCursorPos(int(prev_pos[0]), int(prev_pos[1]))
+            elif was_in_fivem:
+                send_hold_e(hold=hold)
             elif restore_after:
                 fast_focus_hold_e_hop(fivem_hwnd, prev_hwnd, hold=hold, pre_wait=focus_wait)
             else:
@@ -4448,20 +4449,23 @@ class FarmBotHUD:
             last_e_ts = time.time()
             last_wheel_ts = last_e_ts
             consecutive_e_no_wheel += 1
-            # Schedule non-blocking panel check 2.4s later (NEVER block _fishing_loop here!)
-            post_e_panel_check_ts = last_e_ts + 2.4
+            # Schedule non-blocking panel check 1.2s later (fast retry if FiveM missed E, never wait 18s!)
+            post_e_panel_check_ts = last_e_ts + 1.2
             self._set_status("🎣 กด E ค้างเหวี่ยงเบ็ดแล้ว! กำลังรอวงตกปลาขึ้น...", "#4ade80")
             return False
 
-        # On bot start: brief 0.08s button release -> guaranteed reliable focus on FiveM -> Hold E (1.55s) immediately!
+        # On bot start: wait for Start-button mouse release -> guaranteed FiveM focus -> Hold E (1.55s) IMMEDIATELY!
         if not self.stop_event.is_set():
-            time.sleep(0.08)
+            t_rel = time.time()
+            while (user32.GetAsyncKeyState(VK_LBUTTON) & 0x8000) and (time.time() - t_rel) < 0.35:
+                time.sleep(0.015)
+            time.sleep(0.04)
             cx0, cy0, rad0 = _get_active_wheel_circle()
             vis0, _, _, _ = detect_fishing_wheel(cx0, cy0, rad0, sat_thresh=int(self.fish_sat_var.get()))
             if not vis0:
                 if _do_hold_e(
                     "🎣 เริ่มบอทตกปลา -> โฟกัสจอเกมและกด E ค้างทันที...",
-                    focus_wait=0.10,
+                    focus_wait=0.06,
                     restore_after=True,
                     hold=1.55,
                     force_reliable_focus=True,
@@ -4640,6 +4644,18 @@ class FarmBotHUD:
                                         ),
                                     )
                                     return
+                                # If 1st E didn't open the fishing panel (e.g. FiveM was waking up),
+                                # retry IMMEDIATELY instead of waiting 18 seconds!
+                                if auto_e and consecutive_e_no_panel == 1:
+                                    if _do_hold_e(
+                                        "🎣 กด E รอบแรกยังไม่ติด -> ลองกด E ซ้ำทันที...",
+                                        focus_wait=0.06,
+                                        restore_after=True,
+                                        hold=1.55,
+                                        force_reliable_focus=True,
+                                    ):
+                                        return
+                                    continue
 
                     # Fast post-SPACE miss check (~2.2s after pressing SPACE):
                     # If the 'FISHING SYSTEM' panel was visible while fishing and vanished after SPACE,
