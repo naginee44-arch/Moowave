@@ -104,7 +104,7 @@ GMEM_MOVEABLE = 0x0002
 
 TRANSPARENT_KEY = "#010101"
 APP_NAME = "MooWave"
-APP_VERSION = "2.5.46"
+APP_VERSION = "2.5.47"
 DEFAULT_OV_REL = (0.2351, 0.8502, 0.5385, 0.0733)
 DEFAULT_HUNGER_REL = (0.1451, 0.9100)
 DEFAULT_FISH_REL = (0.4550, 0.4250, 0.1600)  # (x/fw, y/fh, size/fh) centered on FiveM
@@ -5020,30 +5020,29 @@ class FarmBotHUD:
 
     def _close_farm_menu_safely(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int):
         """
-        Close WAVEVY FARM UI by clicking its '×' button (calibrated '×' first, then OpenCV
+        Fast close of WAVEVY FARM UI by clicking its '×' button (calibrated '×' first, then OpenCV
         template match, then proportional fallback). Never presses ESC (never opens GTA Map).
         """
         if not centers:
             return
-        is_shrunk, parsed_farm = self._detect_farm_panel_state()
         samples_now = [sample_button_color(x, y) for (x, y) in centers]
-        if parsed_farm is None and is_farm_menu_closed(centers, samples_now, box_h):
+        if is_farm_menu_closed(centers, samples_now, box_h):
             return
 
         # 1) Use user-calibrated '×' button first (guard: '×' is always on the right side of the Farm panel!)
         cal_close, _hb1, _hb_dy = self._get_eat_coords(fivem_hwnd)
         if cal_close is not None and cal_close[0] >= self.overlay.x + int(self.overlay.w * 0.65):
             # Wake NUI focus inside the Farm header bar to the left of '×' so click is never swallowed
-            click_at(int(cal_close[0] - 260), cal_close[1], rest_pos=None)
-            time.sleep(0.14)
-            click_at(cal_close[0], cal_close[1], rest_pos=None)
-            time.sleep(0.35)
+            click_at(int(cal_close[0] - 260), cal_close[1], rest_pos=None, pre=0.012, hold=0.018, post=0.012)
+            time.sleep(0.06)
+            click_at(cal_close[0], cal_close[1], rest_pos=None, pre=0.012, hold=0.018, post=0.012)
+            time.sleep(0.16)
             samples_after = [sample_button_color(x, y) for (x, y) in centers]
             if is_farm_menu_closed(centers, samples_after, box_h):
                 return
         elif centers:
-            click_at(centers[0][0], int(centers[0][1] - 75), rest_pos=None)
-            time.sleep(0.15)
+            click_at(centers[0][0], int(centers[0][1] - 75), rest_pos=None, pre=0.012, hold=0.018, post=0.012)
+            time.sleep(0.06)
 
         # 2) Fallback: OpenCV exact '×' button search in top-right zone of Farm UI
         w = max(200, int(self.overlay.w))
@@ -5054,70 +5053,74 @@ class FarmBotHUD:
         search_h = int(0.32 * w)
         m_close = find_template_in_rect("farm_close_x.png", search_x, search_y, search_w, search_h, threshold=0.60)
         if m_close is not None:
-            click_at(m_close[0], m_close[1], rest_pos=None)
-            time.sleep(0.35)
+            click_at(m_close[0], m_close[1], rest_pos=None, pre=0.012, hold=0.018, post=0.012)
+            time.sleep(0.16)
             samples_after = [sample_button_color(x, y) for (x, y) in centers]
             if is_farm_menu_closed(centers, samples_after, box_h):
                 return
 
-        # 3) Fallback: proportional '×' button (both detected and alternate tall/shrunk layout)
-        ctrl = self.overlay.get_farm_controls(shrunk=is_shrunk)
-        click_at(ctrl["close_btn"][0], ctrl["close_btn"][1], rest_pos=None)
-        time.sleep(0.35)
+        # 3) Fallback: proportional '×' button (both normal and shrunk layout)
+        ctrl = self.overlay.get_farm_controls(shrunk=False)
+        click_at(ctrl["close_btn"][0], ctrl["close_btn"][1], rest_pos=None, pre=0.012, hold=0.018, post=0.012)
+        time.sleep(0.16)
         samples_after = [sample_button_color(x, y) for (x, y) in centers]
         if not is_farm_menu_closed(centers, samples_after, box_h):
-            alt_ctrl = self.overlay.get_farm_controls(shrunk=not is_shrunk)
-            click_at(alt_ctrl["close_btn"][0], alt_ctrl["close_btn"][1], rest_pos=None)
-            time.sleep(0.35)
+            alt_ctrl = self.overlay.get_farm_controls(shrunk=True)
+            click_at(alt_ctrl["close_btn"][0], alt_ctrl["close_btn"][1], rest_pos=None, pre=0.012, hold=0.018, post=0.012)
+            time.sleep(0.16)
 
     def _open_inventory_clean(self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int) -> bool:
         """
         Focus FiveM, close Farm menu by clicking its '×' button (never opens GTA Map),
-        then press T to open WAVEVY INVENTORY. Fast-polls instead of blind sleeps!
+        then press T to open WAVEVY INVENTORY. Fast BitBlt-polls (~2ms) instead of slow OCR!
         """
         if user32.GetForegroundWindow() != fivem_hwnd:
             restore_window(fivem_hwnd)
-            time.sleep(0.08)
-        if self._is_inventory_open(fivem_hwnd):
+            time.sleep(0.05)
+        if self._is_inventory_open(fivem_hwnd, allow_ocr=False):
             return True
 
         # Close Farm UI via its '×' close button so NUI releases focus cleanly back to GTA V
         self._close_farm_menu_safely(fivem_hwnd, centers, box_h)
 
-        send_scan_key(SCAN_T, hold=0.05)
+        send_scan_key(SCAN_T, hold=0.04)
         for _ in range(7):
-            time.sleep(0.07)
-            if self._is_inventory_open(fivem_hwnd):
+            time.sleep(0.05)
+            if self._is_inventory_open(fivem_hwnd, allow_ocr=False):
                 return True
+        if self._is_inventory_open(fivem_hwnd, allow_ocr=True):
+            return True
 
         # Retry once: close Farm '×' again, press T
         self._close_farm_menu_safely(fivem_hwnd, centers, box_h)
-        send_scan_key(SCAN_T, hold=0.05)
+        send_scan_key(SCAN_T, hold=0.04)
         for _ in range(7):
-            time.sleep(0.07)
-            if self._is_inventory_open(fivem_hwnd):
+            time.sleep(0.05)
+            if self._is_inventory_open(fivem_hwnd, allow_ocr=False):
                 return True
-        return False
+        return self._is_inventory_open(fivem_hwnd, allow_ocr=True)
 
     def _close_inventory_and_reopen_farm(self, fivem_hwnd, reopen_farm: bool = True):
-        """Close WAVEVY INVENTORY ONLY if it is confirmed open (fast-polls), then reopen Farm (H)."""
-        if self._is_inventory_open(fivem_hwnd):
+        """Close WAVEVY INVENTORY ONLY if it is confirmed open (fast BitBlt poll), then reopen Farm (H)."""
+        if self._is_inventory_open(fivem_hwnd, allow_ocr=False):
             send_scan_key(SCAN_ESC, hold=0.04)
             for _ in range(6):
-                time.sleep(0.06)
-                if not self._is_inventory_open(fivem_hwnd):
+                time.sleep(0.04)
+                if not self._is_inventory_open(fivem_hwnd, allow_ocr=False):
                     break
-        if self._is_inventory_open(fivem_hwnd):
+        if self._is_inventory_open(fivem_hwnd, allow_ocr=False):
             send_scan_key(SCAN_ESC, hold=0.04)
             for _ in range(5):
-                time.sleep(0.06)
-                if not self._is_inventory_open(fivem_hwnd):
+                time.sleep(0.04)
+                if not self._is_inventory_open(fivem_hwnd, allow_ocr=False):
                     break
         if reopen_farm:
-            _sh, parsed_farm = self._detect_farm_panel_state()
-            if parsed_farm is None:
+            centers_now = self.overlay.get_screen_centers()
+            box_h_now = max(24, self.overlay.h - self.overlay.HEADER_H - 5)
+            samples_now = [sample_button_color(x, y) for (x, y) in centers_now]
+            if is_farm_menu_closed(centers_now, samples_now, box_h_now):
                 press_h_and_restore(target_hwnd=fivem_hwnd)
-                time.sleep(0.20)
+                time.sleep(0.15)
 
     def _auto_eat_food(
         self,
@@ -5238,37 +5241,29 @@ class FarmBotHUD:
     def _check_hunger_and_eat(
         self, fivem_hwnd, centers: list[tuple[int, int]], box_h: int, force: bool = False
     ) -> bool:
-        """Read hunger % from the circular blue HUD ring; if <= threshold, open inventory and eat."""
+        """Read hunger % from the circular blue HUD ring (same fast logic as Fishing Mode)."""
         if not self.auto_eat_var.get():
             return False
         now = time.time()
         if not force and (now - self.last_hunger_check_ts) < 8.0:
             return False
-        if (now - self.last_eat_ts) < 25.0:
+        if (now - self.last_eat_ts) < 45.0:
             return False
 
         self.last_hunger_check_ts = now
         if is_window_minimized(fivem_hwnd):
             return False
         rx, ry, rw, rh = self.hunger_overlay.get_scan_rect()
-        # Ensure FiveM is actually visible at the hunger HUD spot (not covered by another window)
-        hud_hwnd = get_root_window_at(rx + rw // 2, ry + rh // 2)
-        if "fivem" not in get_window_title(hud_hwnd).lower():
-            return False
         val = read_hunger_arc_percent(rx, ry, rw, rh)
         if val is not None:
+            self.root.after(0, lambda v=val: self.hunger_overlay.set_value(v))
             thresh = int(self.hunger_thresh_var.get())
             if val <= thresh:
-                # Double-check after 0.4s so a transient/unrendered frame never triggers a false 0%
-                time.sleep(0.4)
-                val2 = read_hunger_arc_percent(rx, ry, rw, rh)
-                if val2 is None or val2 > thresh:
-                    if val2 is not None:
-                        self.root.after(0, lambda v=val2: self.hunger_overlay.set_value(v))
-                    return False
-                val = val2
-            self.root.after(0, lambda v=val: self.hunger_overlay.set_value(v))
-            if val <= thresh:
+                self.last_eat_ts = now
+                self._set_status(
+                    f"🐄 หิว {val}% (≤{thresh}%) -> เปิดกระเป๋ากินข้าวแบบเร็ว...",
+                    "#f97316",
+                )
                 return self._auto_eat_food(fivem_hwnd, centers, box_h, reopen_farm=True)
         return False
 
